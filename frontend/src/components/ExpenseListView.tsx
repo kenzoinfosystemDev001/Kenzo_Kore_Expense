@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useApp } from '../AppContext';
 import { Expense, ExpenseStatus, ExpenseCategory } from '../types';
 import { downloadFileAutomatically } from '../utils/downloadHelper';
+import { exportCsv, exportExcel, exportPdf, printExpenses, filterByDateRange } from '../utils/exportExpenses';
+import { ReceiptViewer } from './ReceiptViewer';
 import {
   Search,
   Filter,
@@ -12,11 +14,12 @@ import {
   AlertOctagon,
   Calendar,
   Layers,
-  ArrowRight,
-  TrendingDown,
-  HelpCircle,
   Plus,
-  FileText
+  FileText,
+  FileSpreadsheet,
+  Printer,
+  X,
+  Loader2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -27,6 +30,13 @@ export const ExpenseListView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [activeExpense, setActiveExpense] = useState<Expense | null>(null);
   const [adminComment, setAdminComment] = useState('');
+  const [viewerReceipt, setViewerReceipt] = useState<{ url: string; title: string } | null>(null);
+
+  // Export panel state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFrom, setExportFrom] = useState('');
+  const [exportTo, setExportTo] = useState('');
+  const [exportBusy, setExportBusy] = useState<string | null>(null);
 
   const isEmployee = currentUser.role === 'Employee';
 
@@ -95,19 +105,49 @@ export const ExpenseListView: React.FC = () => {
     setAdminComment('');
   };
 
-  const triggerCsvExport = () => {
-    // Generate simple CSV payload string
-    const headers = 'ID,Employee,Merchant,Category,Amount,Tax,Date,Payment,Status\n';
-    const rows = filteredExpenses.map(e =>
-      `"${e.id}","${e.employeeName}","${e.merchant}","${e.category}",${e.amount},${e.taxAmount},"${e.date}","${e.paymentMethod}","${e.status}"`
-    ).join('\n');
+  // Expenses that will be exported: current search/status/category filters + chosen date range
+  const exportRangeInvalid = !!exportFrom && !!exportTo && exportFrom > exportTo;
+  const expensesToExport = exportRangeInvalid ? [] : filterByDateRange(filteredExpenses, exportFrom, exportTo);
+  const hasOtherFilters = !!searchTerm || selectedStatus !== 'ALL' || selectedCategory !== 'ALL';
 
-    const blob = new Blob([headers + rows], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.setAttribute('href', url);
-    a.setAttribute('download', `Kenzo_Kore_Expenses_${Date.now()}.csv`);
-    a.click();
+  const toYmd = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const applyPreset = (preset: 'this-month' | 'last-month' | 'last-90' | 'this-year' | 'all') => {
+    const now = new Date();
+    if (preset === 'all') {
+      setExportFrom('');
+      setExportTo('');
+    } else if (preset === 'this-month') {
+      setExportFrom(toYmd(new Date(now.getFullYear(), now.getMonth(), 1)));
+      setExportTo(toYmd(now));
+    } else if (preset === 'last-month') {
+      setExportFrom(toYmd(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+      setExportTo(toYmd(new Date(now.getFullYear(), now.getMonth(), 0)));
+    } else if (preset === 'last-90') {
+      setExportFrom(toYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 89)));
+      setExportTo(toYmd(now));
+    } else {
+      setExportFrom(toYmd(new Date(now.getFullYear(), 0, 1)));
+      setExportTo(toYmd(now));
+    }
+  };
+
+  const runExport = async (format: 'csv' | 'excel' | 'pdf' | 'print') => {
+    if (expensesToExport.length === 0 || exportBusy) return;
+    const meta = { from: exportFrom, to: exportTo, generatedBy: currentUser.name };
+    setExportBusy(format);
+    try {
+      if (format === 'csv') exportCsv(expensesToExport, meta);
+      else if (format === 'excel') await exportExcel(expensesToExport, meta);
+      else if (format === 'pdf') await exportPdf(expensesToExport, meta);
+      else printExpenses(expensesToExport, meta);
+    } catch (err) {
+      console.error('Export failed:', err);
+      alert('Export failed. Please try again.');
+    } finally {
+      setExportBusy(null);
+    }
   };
 
   return (
@@ -131,11 +171,11 @@ export const ExpenseListView: React.FC = () => {
             </button>
           )}
           <button
-            onClick={triggerCsvExport}
+            onClick={() => setExportOpen(true)}
             className="flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-gray-200 hover:text-white border border-white/[0.06] rounded-xl transition-all"
           >
             <FileDown className="w-4 h-4 text-brand-purple-400" />
-            Export CSV Data
+            Export / Print
           </button>
         </div>
       </div>
@@ -416,15 +456,14 @@ export const ExpenseListView: React.FC = () => {
                             <span className="text-gray-400 text-[10px] font-sans mt-0.5 block">Official PDF receipt uploaded by employee</span>
                           </div>
                           <div className="flex gap-2">
-                            <a
-                              href={activeExpense.receiptUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3.5 py-2 bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white font-bold text-xs rounded-xl transition shadow-lg flex items-center gap-1.5"
+                            <button
+                              type="button"
+                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
+                              className="px-3.5 py-2 bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white font-bold text-xs rounded-xl transition shadow-lg flex items-center gap-1.5 cursor-pointer"
                             >
+                              <Eye className="w-3.5 h-3.5" />
                               <span>View PDF</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </a>
+                            </button>
                             <button
                               type="button"
                               onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Bill`)}
@@ -438,19 +477,42 @@ export const ExpenseListView: React.FC = () => {
                       ) : activeExpense.receiptUrl.startsWith('blob:') || activeExpense.receiptUrl.startsWith('http') || activeExpense.receiptUrl.startsWith('data:') ? (
                         /* Render direct live image uploads with download button */
                         <div className="space-y-2">
-                          <img
-                            src={activeExpense.receiptUrl}
-                            className="w-full h-56 object-contain rounded-2xl border border-white/[0.08] bg-black/25"
-                            alt="Receipt Preview Image"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Receipt`)}
-                            className="w-full py-2 bg-[#00A3FF]/10 border border-[#00C8FF]/30 hover:bg-[#00A3FF]/20 text-[#00C8FF] font-bold text-xs rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Download Receipt Image</span>
-                          </button>
+                          <div className="relative group">
+                            <img
+                              src={activeExpense.receiptUrl}
+                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
+                              className="w-full h-56 object-contain rounded-2xl border border-white/[0.08] bg-black/25 cursor-zoom-in"
+                              alt="Receipt Preview Image"
+                              title="Click to enlarge"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
+                              className="absolute top-2 right-2 p-2 rounded-xl bg-black/70 hover:bg-[#00A3FF] border border-white/15 text-white shadow-lg transition cursor-pointer"
+                              title="View full size"
+                              aria-label="View receipt full size"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
+                              className="flex-1 py-2 bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View Full Size</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Receipt`)}
+                              className="flex-1 py-2 bg-[#00A3FF]/10 border border-[#00C8FF]/30 hover:bg-[#00A3FF]/20 text-[#00C8FF] font-bold text-xs rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download</span>
+                            </button>
+                          </div>
                         </div>
                       ) : (
                         /* Render default presets with download button */
@@ -515,6 +577,127 @@ export const ExpenseListView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Export / Print Panel */}
+      {exportOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#030304]/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={e => e.target === e.currentTarget && !exportBusy && setExportOpen(false)}
+        >
+          <div className="glass-panel w-full max-w-lg rounded-3xl border border-white/[0.08] shadow-2xl">
+            <div className="p-5 border-b border-white/[0.06] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">Export / Print Expenses</h3>
+                <p className="text-[11px] text-gray-400 mt-0.5">Choose the date range, then a format.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportOpen(false)}
+                className="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-white/[0.04] cursor-pointer"
+                aria-label="Close export panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 text-xs">
+              {/* Date range */}
+              <div className="space-y-2">
+                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5" /> Date range
+                </span>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-gray-400">From</span>
+                    <input
+                      type="date"
+                      value={exportFrom}
+                      max={exportTo || undefined}
+                      onChange={e => setExportFrom(e.target.value)}
+                      className="w-full bg-[#090A0F] border border-white/[0.08] rounded-xl px-3 py-2 text-white [color-scheme:dark]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-gray-400">To</span>
+                    <input
+                      type="date"
+                      value={exportTo}
+                      min={exportFrom || undefined}
+                      onChange={e => setExportTo(e.target.value)}
+                      className="w-full bg-[#090A0F] border border-white/[0.08] rounded-xl px-3 py-2 text-white [color-scheme:dark]"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {([
+                    ['this-month', 'This month'],
+                    ['last-month', 'Last month'],
+                    ['last-90', 'Last 90 days'],
+                    ['this-year', 'This year'],
+                    ['all', 'All dates'],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => applyPreset(key)}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.06] text-gray-300 text-[10px] cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {exportRangeInvalid && (
+                  <p className="text-rose-400 text-[11px]">"From" date must be on or before the "To" date.</p>
+                )}
+              </div>
+
+              {/* Summary */}
+              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] text-gray-300">
+                <span className="font-bold text-white">{expensesToExport.length}</span> expense
+                {expensesToExport.length === 1 ? '' : 's'} selected, total{' '}
+                <span className="font-bold text-white">
+                  ₹{expensesToExport.reduce((s, e) => s + (Number(e.amount) || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+                {hasOtherFilters && (
+                  <span className="block text-[10px] text-gray-500 mt-1">
+                    The search, status and category filters on the page are also applied.
+                  </span>
+                )}
+              </div>
+
+              {/* Formats */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {([
+                  ['excel', 'Excel (.xlsx)', FileSpreadsheet, 'text-emerald-400'],
+                  ['pdf', 'PDF', FileText, 'text-rose-400'],
+                  ['csv', 'CSV', FileDown, 'text-sky-400'],
+                  ['print', 'Print', Printer, 'text-amber-400'],
+                ] as const).map(([fmt, label, Icon, color]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={expensesToExport.length === 0 || !!exportBusy}
+                    onClick={() => runExport(fmt)}
+                    className="flex items-center justify-center gap-2 py-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-white font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {exportBusy === fmt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className={`w-4 h-4 ${color}`} />}
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-screen receipt / PDF viewer */}
+      {viewerReceipt && (
+        <ReceiptViewer
+          url={viewerReceipt.url}
+          title={viewerReceipt.title}
+          onClose={() => setViewerReceipt(null)}
+        />
       )}
     </div>
   );
