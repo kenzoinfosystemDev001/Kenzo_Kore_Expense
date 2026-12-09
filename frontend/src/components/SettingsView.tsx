@@ -442,6 +442,9 @@ export const SettingsView: React.FC = () => {
                 className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-white"
                 required
               />
+              <p className="text-[10px] text-gray-500">
+                8+ characters with an uppercase letter, a lowercase letter, a number and a special character (e.g. Kenzo@123).
+              </p>
             </div>
             <div className="space-y-1.5">
               <label className="text-gray-400">Designation</label>

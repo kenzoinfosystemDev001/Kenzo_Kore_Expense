@@ -9,7 +9,8 @@
     "start:dev": "nest start --watch",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
-    "start:prod": "node dist/src/main.js"
+    "start:prod": "node dist/src/main.js",
+    "db:reset": "npx --yes tsx prisma/seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.0.0",

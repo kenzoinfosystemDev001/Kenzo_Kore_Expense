@@ -17,11 +17,6 @@ interface AppContextProps {
   switchUser: (userId: string) => void;
   login: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
-  // Account Activation API Methods
-  checkActivationEligibility: (email: string) => Promise<{ eligible: boolean; status: string; message: string; employee?: any }>;
-  sendActivationOtp: (email: string) => Promise<{ success: boolean; message: string; expiresInSeconds?: number }>;
-  verifyActivationOtp: (email: string, otp: string) => Promise<{ success: boolean; token?: string; message?: string }>;
-  completeActivation: (email: string, verificationToken: string, password: string) => Promise<{ success: boolean; message?: string }>;
   // Password Recovery Methods
   forgotPassword: (email: string) => Promise<{ success: boolean; message: string }>;
   resetPassword: (email: string, otp: string, newPassword: string) => Promise<{ success: boolean; message: string }>;
@@ -109,6 +104,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // Session is no longer valid on the server (account deleted, token expired, DB reset):
+  // sign out instead of showing a stale dashboard where every save silently fails.
+  const expireSession = () => {
+    localStorage.removeItem('kenzo_kore_jwt');
+    setCurrentUser(null);
+    setIsAuthenticated(false);
+    setUserList([]);
+    setExpenses([]);
+  };
+
   // Load active lists from Neon PostgreSQL & run real-time approval detection
   const refreshData = async () => {
     try {
@@ -119,6 +124,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const authHeaders = { Authorization: `Bearer ${token}` };
 
       const usersRes = await fetch(`${API_BASE_URL}/auth/users`, { headers: authHeaders });
+      if (usersRes.status === 401) {
+        expireSession();
+        return;
+      }
       if (usersRes.ok) {
         const usersData = await usersRes.json();
         if (Array.isArray(usersData)) {
@@ -315,7 +324,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        return { success: false, message: data?.message || 'Access denied. Please check your credentials or activate your account.' };
+        return { success: false, message: data?.message || 'Invalid email or password.' };
       }
       if (data && data.user && data.accessToken) {
         setCurrentUser(data.user);
@@ -348,123 +357,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     localStorage.removeItem('kenzo_kore_jwt');
     setCurrentUser(null);
     setIsAuthenticated(false);
-  };
-
-  // ==========================================
-  // ACCOUNT ACTIVATION PIPELINE
-  // ==========================================
-
-  const checkActivationEligibility = async (email: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/activation/check-email`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        return {
-          eligible: false,
-          status: 'ERROR',
-          message: data?.message || 'This email is not eligible to activate an account.',
-        };
-      }
-      return data;
-    } catch (err) {
-      return {
-        eligible: false,
-        status: 'NETWORK_ERROR',
-        message: 'Could not connect to directory verification service. Please try again.',
-      };
-    }
-  };
-
-  const sendActivationOtp = async (email: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/activation/send-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email })
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        return {
-          success: false,
-          message: data?.message || 'Failed to dispatch verification code.',
-        };
-      }
-      return {
-        success: true,
-        message: data.message,
-        expiresInSeconds: data.expiresInSeconds,
-      };
-    } catch (err) {
-      return {
-        success: false,
-        message: 'Failed to send verification code. Please check your connection.',
-      };
-    }
-  };
-
-  const verifyActivationOtp = async (email: string, otp: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/activation/verify-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, otp })
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        return {
-          success: false,
-          message: data?.message || 'Invalid or expired verification code.',
-        };
-      }
-      return {
-        success: true,
-        token: data.verificationToken,
-        message: data.message,
-      };
-    } catch (err) {
-      return {
-        success: false,
-        message: 'Verification failed. Please check network connection.',
-      };
-    }
-  };
-
-  const completeActivation = async (email: string, verificationToken: string, password: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/activation/set-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, verificationToken, password })
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        return {
-          success: false,
-          message: data?.message || 'Failed to activate account with new credentials.',
-        };
-      }
-
-      if (data.accessToken && data.user) {
-        localStorage.setItem('kenzo_kore_jwt', data.accessToken);
-        setCurrentUser(data.user);
-        setIsAuthenticated(true);
-        await refreshData();
-      }
-
-      return {
-        success: true,
-        message: data.message || 'Account activated successfully!',
-      };
-    } catch (err) {
-      return {
-        success: false,
-        message: 'Account activation failed. Please try again.',
-      };
-    }
   };
 
   // ==========================================
@@ -545,6 +437,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         })
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        expireSession();
+        return { success: false, message: 'Your session has expired. Please sign in again and retry.' };
+      }
       if (res.ok) {
         addAuditLog('EMPLOYEE_REGISTERED', `Admin registered employee ${userData.name} (${userData.email}) with active status`);
         notifyRealtimeSync();
@@ -900,10 +796,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         switchUser,
         login,
         logout,
-        checkActivationEligibility,
-        sendActivationOtp,
-        verifyActivationOtp,
-        completeActivation,
         forgotPassword,
         resetPassword,
         fetchDirectoryStatus,

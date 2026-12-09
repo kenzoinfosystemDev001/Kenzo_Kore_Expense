@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../AppContext';
 import { Expense, ExpenseStatus } from '../types';
 import { downloadFileAutomatically } from '../utils/downloadHelper';
+import { ReceiptViewer } from './ReceiptViewer';
 import {
   Check,
   X,
@@ -14,7 +15,8 @@ import {
   ArrowRight,
   TrendingDown,
   AlertOctagon,
-  Sparkles
+  Sparkles,
+  Eye
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -28,6 +30,7 @@ interface ActionModalState {
 export const ApprovalQueueView: React.FC = () => {
   const { expenses, updateExpenseStatus, currentUser } = useApp();
   const [comments, setComments] = useState<{ [key: string]: string }>({});
+  const [viewerReceipt, setViewerReceipt] = useState<{ url: string; title: string } | null>(null);
 
   // Action Reason Modal State
   const [actionModal, setActionModal] = useState<ActionModalState>({
@@ -152,7 +155,16 @@ export const ApprovalQueueView: React.FC = () => {
 
                 {/* Attached Bill / Receipt Download Link */}
                 {exp.receiptUrl && (
-                  <div className="pt-1">
+                  <div className="pt-1 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewerReceipt({ url: exp.receiptUrl!, title: exp.title })}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#0077B6] to-[#00A3FF] hover:from-[#0088FF] hover:to-[#00C8FF] text-white text-[11px] font-semibold transition cursor-pointer"
+                      title="View the bill full size without downloading"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View Bill</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => downloadFileAutomatically(exp.receiptUrl!, `${exp.title.replace(/\s+/g, '_')}_Bill`)}
@@ -346,6 +358,11 @@ export const ApprovalQueueView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full-screen receipt / PDF viewer */}
+      {viewerReceipt && (
+        <ReceiptViewer url={viewerReceipt.url} title={viewerReceipt.title} onClose={() => setViewerReceipt(null)} />
       )}
     </div>
   );
