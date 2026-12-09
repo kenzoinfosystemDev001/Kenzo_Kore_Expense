@@ -62,3 +62,6 @@ cypress/videos/
 scratch/
 system_handbook.pdf
 convert_pdf.py
+
+# Database backups (contain user data)
+backups/
