@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
-import { Key, Lock, Mail, CheckCircle2, X, AlertCircle, ArrowRight, ShieldCheck, Check, RotateCcw, Eye, EyeOff } from 'lucide-react';
+import { Lock, Mail, CheckCircle2, ShieldCheck, Check, RotateCcw, ArrowRight } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { Alert, Button, FormField, Input, Label, Modal, cn } from './ui';
+import { PasswordToggle } from './ChangePasswordModal';
 
 interface ForgotPasswordModalProps {
   isOpen: boolean;
@@ -23,9 +25,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ isOpen
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
-  if (!isOpen) return null;
-
-  const handleRequestOtp = async (e: React.FormEvent) => {
+  const handleRequestOtp = async (e: React.FormEvent | React.MouseEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
@@ -45,7 +45,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ isOpen
     }
   };
 
-  // Password Policy Validators
+  // Password policy validators
   const hasMinLength = newPassword.length >= 8;
   const hasUpper = /[A-Z]/.test(newPassword);
   const hasLower = /[a-z]/.test(newPassword);
@@ -84,7 +84,10 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ isOpen
     }
   };
 
-  const handleClose = () => {
+  // Stable close handler so the dialog doesn't re-run its focus logic on every parent render
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const handleClose = useCallback(() => {
     setStep('EMAIL');
     setEmail('');
     setOtp('');
@@ -92,204 +95,184 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ isOpen
     setConfirmPassword('');
     setError('');
     setInfoMsg('');
-    onClose();
-  };
+    onCloseRef.current();
+  }, []);
+
+  const rules = [
+    { ok: hasMinLength, label: '8+ characters' },
+    { ok: hasUpper, label: 'Uppercase (A–Z)' },
+    { ok: hasLower, label: 'Lowercase (a–z)' },
+    { ok: hasNumber, label: 'Number (0–9)' },
+    { ok: hasSpecial, label: 'Special character (@$!%*?&#)' },
+  ];
+
+  const footer =
+    step === 'EMAIL' ? (
+      <>
+        <Button variant="secondary" onClick={handleClose}>
+          Cancel
+        </Button>
+        <Button type="submit" form="forgot-email-form" loading={loading}>
+          {loading ? 'Sending code…' : 'Send verification code'}
+          {!loading && <ArrowRight />}
+        </Button>
+      </>
+    ) : step === 'VERIFY_AND_RESET' ? (
+      <>
+        <Button variant="secondary" onClick={handleClose}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          form="forgot-reset-form"
+          loading={loading}
+          disabled={!isPasswordValid || !isMatching || otp.length !== 6}
+        >
+          {loading ? 'Updating…' : 'Reset password'}
+        </Button>
+      </>
+    ) : (
+      <Button onClick={handleClose} className="w-full sm:w-auto">
+        Return to sign in
+      </Button>
+    );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-      <div className="w-full max-w-md glass-panel rounded-3xl p-6 sm:p-8 border border-[#00C8FF]/30 shadow-[0_0_50px_rgba(0,163,255,0.25)] space-y-6 relative z-10 animate-scaleUp max-h-[90vh] overflow-y-auto">
-        {/* Close Button */}
-        <button
-          onClick={handleClose}
-          className="absolute top-5 right-5 text-gray-400 hover:text-white p-1.5 hover:bg-white/[0.06] rounded-xl transition-colors cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {/* Modal Header */}
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#00A3FF]/20 to-[#00C8FF]/20 border border-[#00C8FF]/30 flex items-center justify-center text-[#00E0FF] shadow-[0_0_20px_rgba(0,163,255,0.3)]">
-            <Key className="w-6 h-6 text-[#00C8FF]" />
-          </div>
-          <div>
-            <h3 className="text-lg font-extrabold text-white tracking-tight">Self-Service Password Recovery</h3>
-            <p className="text-xs text-gray-400 mt-1 font-sans">
-              Verify your company email to reset your security credentials
-            </p>
-          </div>
-        </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2 font-sans">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+    <Modal
+      open={isOpen}
+      onClose={handleClose}
+      size="sm"
+      title={step === 'SUCCESS' ? 'Password reset' : 'Reset your password'}
+      description={
+        step === 'EMAIL'
+          ? "Enter your company email and we'll send you a verification code."
+          : step === 'VERIFY_AND_RESET'
+          ? `Enter the code sent to ${email} and choose a new password.`
+          : undefined
+      }
+      footer={footer}
+    >
+      <div className="space-y-4">
+        {error && <Alert tone="danger">{error}</Alert>}
 
         {infoMsg && step === 'VERIFY_AND_RESET' && (
-          <div className="p-3 rounded-xl bg-[#00C8FF]/10 border border-[#00C8FF]/20 text-[#00E0FF] text-xs flex items-center gap-2 font-sans">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{infoMsg}</span>
-          </div>
+          <Alert tone="info" icon={<CheckCircle2 />}>
+            {infoMsg}
+          </Alert>
         )}
 
-        {/* STEP 1: Enter Email */}
+        {/* Step 1: email */}
         {step === 'EMAIL' && (
-          <form onSubmit={handleRequestOtp} className="space-y-4 font-sans text-xs">
-            <div className="space-y-1.5">
-              <label className="text-gray-300 font-semibold block">Official Corporate Email</label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-[#00C8FF] absolute left-3.5 top-3" />
-                <input
+          <form id="forgot-email-form" onSubmit={handleRequestOtp}>
+            <FormField label="Company email" required>
+              {id => (
+                <Input
+                  id={id}
                   type="email"
+                  autoComplete="email"
                   required
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   placeholder="name@kenzoinfosystems.com"
-                  className="w-full bg-[#030712] border border-[#00C8FF]/20 rounded-xl pl-10 pr-3.5 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF] transition"
+                  leadingIcon={<Mail />}
                 />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,163,255,0.3)] transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              {loading ? 'Sending Code...' : 'Dispatch Verification Code'}
-              <ArrowRight className="w-4 h-4" />
-            </button>
+              )}
+            </FormField>
           </form>
         )}
 
-        {/* STEP 2: OTP & New Password */}
+        {/* Step 2: code + new password */}
         {step === 'VERIFY_AND_RESET' && (
-          <form onSubmit={handleResetSubmit} className="space-y-4 font-sans text-xs">
+          <form id="forgot-reset-form" onSubmit={handleResetSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <div className="flex justify-between">
-                <label className="text-gray-300 font-semibold block">6-Digit Verification Code</label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="forgot-otp" required>
+                  6-digit verification code
+                </Label>
                 <button
                   type="button"
                   onClick={handleRequestOtp}
                   disabled={loading}
-                  className="text-[11px] text-[#00C8FF] hover:underline flex items-center gap-1 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline underline-offset-2 disabled:opacity-50 cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" /> Resend
+                  <RotateCcw className="w-3 h-3" /> Resend code
                 </button>
               </div>
-              <div className="relative">
-                <ShieldCheck className="w-4 h-4 text-[#00C8FF] absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  maxLength={6}
-                  required
-                  value={otp}
-                  onChange={e => setOtp(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full bg-[#030712] border border-[#00C8FF]/20 rounded-xl pl-10 pr-3.5 py-2.5 text-white tracking-widest font-mono text-center text-sm placeholder-gray-600 focus:outline-none focus:border-[#00C8FF] transition"
-                />
-              </div>
+              <Input
+                id="forgot-otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                value={otp}
+                onChange={e => setOtp(e.target.value.replace(/\D/g, ''))}
+                placeholder="123456"
+                leadingIcon={<ShieldCheck />}
+                className="font-mono tracking-[0.3em] tabular"
+              />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-gray-300 font-semibold block">New Security Password</label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-gray-500 absolute left-3.5 top-3" />
-                <input
+            <FormField label="New password" required>
+              {id => (
+                <Input
+                  id={id}
                   type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   required
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
-                  placeholder="Create strong password"
-                  className="w-full bg-[#030712] border border-[#00C8FF]/20 rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF] transition"
+                  placeholder="Create a strong password"
+                  leadingIcon={<Lock />}
+                  trailing={<PasswordToggle shown={showNewPassword} onToggle={() => setShowNewPassword(!showNewPassword)} />}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowNewPassword(!showNewPassword)}
-                  className="absolute right-3 top-2.5 text-gray-500 hover:text-[#00C8FF] transition p-1 cursor-pointer"
-                  title={showNewPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
+              )}
+            </FormField>
 
-            <div className="space-y-1.5">
-              <label className="text-gray-300 font-semibold block">Confirm New Password</label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-gray-500 absolute left-3.5 top-3" />
-                <input
+            <FormField label="Confirm new password" required error={confirmPassword && !isMatching ? 'Passwords do not match.' : undefined}>
+              {id => (
+                <Input
+                  id={id}
                   type={showConfirmPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   required
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm password"
-                  className="w-full bg-[#030712] border border-[#00C8FF]/20 rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF] transition"
+                  placeholder="Re-enter the new password"
+                  leadingIcon={<Lock />}
+                  invalid={!!confirmPassword && !isMatching}
+                  trailing={<PasswordToggle shown={showConfirmPassword} onToggle={() => setShowConfirmPassword(!showConfirmPassword)} />}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  className="absolute right-3 top-2.5 text-gray-500 hover:text-[#00C8FF] transition p-1 cursor-pointer"
-                  title={showConfirmPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
+              )}
+            </FormField>
 
-            {/* Password Policy Checklist */}
-            <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl space-y-1.5 text-[10px]">
-              <span className="text-gray-400 font-semibold uppercase tracking-wider block">Password Requirements</span>
-              <div className="grid grid-cols-2 gap-1.5 text-gray-400">
-                <span className={`flex items-center gap-1 ${hasMinLength ? 'text-emerald-400 font-semibold' : ''}`}>
-                  <Check className="w-3 h-3" /> 8+ Characters
-                </span>
-                <span className={`flex items-center gap-1 ${hasUpper ? 'text-emerald-400 font-semibold' : ''}`}>
-                  <Check className="w-3 h-3" /> Uppercase (A-Z)
-                </span>
-                <span className={`flex items-center gap-1 ${hasLower ? 'text-emerald-400 font-semibold' : ''}`}>
-                  <Check className="w-3 h-3" /> Lowercase (a-z)
-                </span>
-                <span className={`flex items-center gap-1 ${hasNumber ? 'text-emerald-400 font-semibold' : ''}`}>
-                  <Check className="w-3 h-3" /> Number (0-9)
-                </span>
-                <span className={`flex items-center gap-1 col-span-2 ${hasSpecial ? 'text-emerald-400 font-semibold' : ''}`}>
-                  <Check className="w-3 h-3" /> Special Character (@$!%*?&#)
-                </span>
-              </div>
+            {/* Password requirements */}
+            <div className="rounded-md border border-line bg-slate-50 px-3 py-2.5">
+              <p className="text-xs font-medium text-ink">Password requirements</p>
+              <ul className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
+                {rules.map(r => (
+                  <li key={r.label} className={cn('flex items-center gap-1.5 text-xs', r.ok ? 'text-success-strong' : 'text-muted')}>
+                    <Check className={cn('w-3.5 h-3.5', r.ok ? 'text-success' : 'text-slate-300')} aria-hidden />
+                    {r.label}
+                    <span className="sr-only">{r.ok ? '(met)' : '(not met)'}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
-
-            <button
-              type="submit"
-              disabled={loading || !isPasswordValid || !isMatching || otp.length !== 6}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,163,255,0.3)] transition-all cursor-pointer disabled:opacity-50"
-            >
-              {loading ? 'Updating Credentials...' : 'Save New Password & Reset'}
-            </button>
           </form>
         )}
 
-        {/* STEP 3: Success Screen */}
+        {/* Step 3: success */}
         {step === 'SUCCESS' && (
-          <div className="text-center space-y-4 py-4">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-8 h-8" />
+          <div className="flex flex-col items-center py-4 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success-soft text-success">
+              <CheckCircle2 className="w-6 h-6" />
             </div>
-            <div className="space-y-1">
-              <h4 className="text-base font-bold text-white">Password Reset Successfully</h4>
-              <p className="text-xs text-gray-400 font-sans">
-                Your security credentials have been updated with Bcrypt salt protection. You can now sign in.
-              </p>
-            </div>
-            <button
-              onClick={handleClose}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
-            >
-              Return to Sign In
-            </button>
+            <p className="mt-4 text-sm font-medium text-ink">Your password has been reset</p>
+            <p className="mt-1 text-sm text-muted">You can now sign in with your new password.</p>
           </div>
         )}
       </div>
-    </div>
+    </Modal>
   );
 };

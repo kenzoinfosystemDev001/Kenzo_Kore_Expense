@@ -32,23 +32,23 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#030712] flex items-center justify-center p-6 text-white font-sans">
-          <div className="w-full max-w-md glass-panel p-8 rounded-3xl border border-[#00C8FF]/20 text-center space-y-6 shadow-[0_0_50px_rgba(0,163,255,0.15)]">
-            <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mx-auto text-rose-400">
-              <AlertOctagon className="w-8 h-8" />
+        <div className="min-h-screen bg-canvas flex items-center justify-center p-6 font-sans">
+          <div className="w-full max-w-md bg-white border border-line rounded-xl shadow-card p-8 text-center space-y-5">
+            <div className="w-12 h-12 rounded-full bg-danger-soft flex items-center justify-center mx-auto text-danger">
+              <AlertOctagon className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-xl font-extrabold tracking-tight">System Recovered from Error</h2>
-              <p className="text-xs text-gray-400 mt-2 font-sans leading-relaxed">
-                {this.state.error?.message || 'An unexpected rendering error occurred. Your state has been safely isolated.'}
+              <h2 className="text-lg font-semibold text-ink">Something went wrong</h2>
+              <p className="text-sm text-muted mt-2 leading-relaxed">
+                {this.state.error?.message || 'An unexpected error occurred while showing this page.'}
               </p>
             </div>
             <button
               onClick={this.handleReload}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] font-bold text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,163,255,0.3)] transition flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full h-10 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Reload Enterprise Session</span>
+              Reload page
             </button>
           </div>
         </div>

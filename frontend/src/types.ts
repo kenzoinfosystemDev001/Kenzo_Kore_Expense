@@ -94,6 +94,8 @@ export interface Expense {
   employeeId: string;
   employeeName: string;
   departmentId: string;
+  /** Department display name (from the API); may be empty for older records */
+  departmentName?: string;
   costCenterId: string;
   projectId?: string;
   category: ExpenseCategory;

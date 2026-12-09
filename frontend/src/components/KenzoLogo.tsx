@@ -13,7 +13,7 @@ export const KenzoLogo: React.FC<KenzoLogoProps> = ({ className = 'w-9 h-9', siz
       viewBox="0 0 300 200"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={`shrink-0 filter drop-shadow-[0_0_12px_rgba(0,163,255,0.6)] ${className}`}
+      className={`shrink-0 ${className}`}
     >
       <defs>
         <linearGradient id="kenzo-brand-grad-3d" x1="0%" y1="0%" x2="100%" y2="100%">

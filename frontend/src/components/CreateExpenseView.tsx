@@ -8,19 +8,33 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
-  ArrowRight,
-  TrendingDown,
-  Sparkles,
   Camera,
   Video,
-  X,
   RefreshCw,
   Check,
   Eye,
   FileText,
-  ShieldCheck,
   ZoomIn
 } from 'lucide-react';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  FormField,
+  Input,
+  Label,
+  Modal,
+  PageHeader,
+  Select,
+  Spinner,
+  Textarea,
+  cn,
+  formatINR,
+  useToast,
+} from './ui';
 import confetti from 'canvas-confetti';
 
 interface ExtractedOcrState {
@@ -45,12 +59,13 @@ interface ExtractedOcrState {
 
 export const CreateExpenseView: React.FC = () => {
   const { createExpense, setCurrentTab } = useApp();
+  const toast = useToast();
 
   // Form states
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ExpenseCategory>('Meals');
   const [amount, setAmount] = useState<number>(0);
-  const [currency, setCurrency] = useState<string>('USD');
+  const [currency, setCurrency] = useState<string>('INR');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [merchant, setMerchant] = useState('');
@@ -71,6 +86,8 @@ export const CreateExpenseView: React.FC = () => {
   const [scanProgress, setScanProgress] = useState(0);
   const [ocrMetadata, setOcrMetadata] = useState<ExtractedOcrState | null>(null);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   // Camera & WebCam Scanner States
   const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -353,7 +370,7 @@ export const CreateExpenseView: React.FC = () => {
     } catch (err: any) {
       console.error('OCR Processing error:', err);
       setIsScanning(false);
-      alert(`OCR Document Scan Notice: ${err.message || 'Could not automatically extract all fields. Please enter the details manually.'}`);
+      toast.warning('Could not read the receipt automatically', err.message || 'Please enter the details manually.');
     }
   };
 
@@ -381,7 +398,8 @@ export const CreateExpenseView: React.FC = () => {
     e.preventDefault();
 
     if (!merchant || amount <= 0) {
-      alert('Please provide a valid Merchant and Amount.');
+      setSubmitAttempted(true);
+      toast.error('Some details are missing', 'Please provide a valid merchant and amount.');
       return;
     }
 
@@ -389,7 +407,7 @@ export const CreateExpenseView: React.FC = () => {
       title: title || `${category} - ${merchant}`,
       category,
       amount,
-      currency: currency || 'USD',
+      currency: currency || 'INR',
       date,
       paymentMethod,
       merchant,
@@ -420,574 +438,510 @@ export const CreateExpenseView: React.FC = () => {
     setCurrentTab('expenses');
   };
 
+  const isPdfReceipt = !!receiptUrl && (receiptUrl.includes('application/pdf') || receiptUrl.endsWith('.pdf'));
+  const merchantError = submitAttempted && !merchant ? 'Merchant is required.' : undefined;
+  const amountError = submitAttempted && amount <= 0 ? 'Enter an amount greater than 0.' : undefined;
+  const lineItemsTotal = lineItems.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+  const lineItemsTax = lineItems.reduce((s, i) => s + (Number(i.taxAmount) || 0), 0);
+  const formatMoney = (value: number, cur: string = currency) =>
+    !cur || cur === 'INR' ? formatINR(value) : `${cur} ${(Number(value) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  /** Small "from receipt" marker shown next to OCR-filled labels */
+  const ocrHint = (text: string) =>
+    ocrMetadata ? (
+      <span className="ml-1.5 inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-px text-2xs font-medium text-teal-800">
+        <Zap className="w-3 h-3" />
+        {text}
+      </span>
+    ) : null;
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 animate-fadeIn">
-      {/* Form Area */}
-      <div className="lg:col-span-2 space-y-6">
-        <div className="glass-panel p-6 rounded-3xl space-y-6">
-          <div className="border-b border-white/[0.06] pb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-[#00C8FF]" />
-                File New Expense Claim
-              </h2>
-              <p className="text-xs text-gray-400 font-sans mt-0.5">
-                Upload your receipt or invoice on the right for automated OCR parsing, then review and submit below.
-              </p>
-            </div>
-            {ocrMetadata && (
-              <span className="text-[10px] px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                OCR Auto-Populated ({(ocrMetadata.confidence.overall * 100).toFixed(0)}% Confidence)
-              </span>
-            )}
-          </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="New expense"
+        description="Upload a receipt to pre-fill the form automatically, then review the details and submit for approval."
+        actions={
+          ocrMetadata && (
+            <Badge tone="success" dot>
+              Auto-filled from receipt · {(ocrMetadata.confidence.overall * 100).toFixed(0)}% confidence
+            </Badge>
+          )
+        }
+      />
 
-          {/* Verification Notice Banner */}
-          {ocrMetadata && (
-            <div className="p-3.5 bg-[#00A3FF]/10 border border-[#00C8FF]/30 rounded-2xl flex items-center gap-3 text-xs text-[#00E0FF]">
-              <FileCheck className="w-5 h-5 shrink-0" />
-              <div className="space-y-0.5">
-                <span className="font-bold block">Human-in-the-Loop Verification</span>
-                <span className="text-gray-300 text-[11px] block">
-                  Fields have been extracted from <strong>{ocrMetadata.fileName}</strong>. Please review all amounts, dates, and merchant info before submitting.
-                </span>
-              </div>
-            </div>
-          )}
+      {ocrMetadata && (
+        <Alert tone="info" icon={<FileCheck />} title="Review the extracted details">
+          Fields were read from <strong>{ocrMetadata.fileName}</strong>. Check the amounts, date and merchant before you submit.
+        </Alert>
+      )}
 
-          <form onSubmit={e => handleSubmit(e, false)} className="space-y-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Claim Title */}
-              <div className="space-y-1.5 sm:col-span-2">
-                <label className="text-xs text-gray-400 flex items-center justify-between">
-                  <span>Expense Claim Title *</span>
-                  {ocrMetadata && <span className="text-[10px] text-[#00C8FF] font-bold">⚡ OCR Extracted</span>}
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. AWS Cloud Hosting - July 2026"
-                  value={title}
-                  onChange={e => setTitle(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF]/50"
-                  required
-                />
-              </div>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+        {/* Form */}
+        <form id="expense-form" onSubmit={e => handleSubmit(e, false)} className="xl:col-span-2 space-y-6" noValidate={false}>
+          <Card>
+            <CardHeader title="Expense details" description="What was purchased and from whom." />
+            <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label={<>Title {ocrHint('From receipt')}</>} required className="sm:col-span-2" hint="A short name you'll recognise later.">
+                {id => (
+                  <Input id={id} type="text" placeholder="e.g. AWS Cloud Hosting - July 2026" value={title} onChange={e => setTitle(e.target.value)} required />
+                )}
+              </FormField>
 
-              {/* Merchant */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400 flex items-center justify-between">
-                  <span>Merchant / Vendor *</span>
-                  {ocrMetadata && <span className="text-[10px] text-[#00C8FF] font-bold">⚡ {Math.round(ocrMetadata.confidence.merchant * 100)}% Conf.</span>}
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Amazon Web Services Inc."
-                  value={merchant}
-                  onChange={e => setMerchant(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF]/50"
-                  required
-                />
-              </div>
-
-              {/* Category */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">Expense Category *</label>
-                <select
-                  value={category}
-                  onChange={e => setCategory(e.target.value as ExpenseCategory)}
-                  className="w-full bg-[#090A0F] border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00C8FF]/50"
-                >
-                  <option value="Meals">Meals & Dining</option>
-                  <option value="Travel">Travel & Flights</option>
-                  <option value="Taxi">Taxi & Local Transit</option>
-                  <option value="Hotel & Lodging">Hotel & Lodging</option>
-                  <option value="Cloud Services">Cloud Services & Hosting</option>
-                  <option value="Software Subscriptions">Software & SaaS Subscriptions</option>
-                  <option value="Office Supplies">Office Supplies & Stationery</option>
-                  <option value="Fuel & Mileage">Fuel & Mileage</option>
-                  <option value="Client Entertainment">Client Entertainment</option>
-                  <option value="Other">Other Miscellaneous</option>
-                </select>
-              </div>
-
-              {/* Currency & Amount */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400 flex items-center justify-between">
-                  <span>Total Amount *</span>
-                  {ocrMetadata && <span className="text-[10px] text-[#00C8FF] font-bold">⚡ {Math.round(ocrMetadata.confidence.amount * 100)}% Conf.</span>}
-                </label>
-                <div className="flex gap-2">
-                  <select
-                    value={currency}
-                    onChange={e => setCurrency(e.target.value)}
-                    className="w-28 bg-[#090A0F] border border-white/[0.06] rounded-xl px-2 py-2.5 text-xs text-[#00E0FF] font-bold focus:outline-none focus:border-[#00C8FF]/50"
-                  >
-                    <option value="INR">INR (₹)</option>
-                    <option value="USD">USD ($)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="GBP">GBP (£)</option>
-                    <option value="CAD">CAD (C$)</option>
-                    <option value="AUD">AUD (A$)</option>
-                    <option value="JPY">JPY (¥)</option>
-                  </select>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    placeholder="0.00"
-                    value={amount || ''}
-                    onChange={e => setAmount(parseFloat(e.target.value) || 0)}
-                    className="flex-1 bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white font-mono font-bold focus:outline-none focus:border-[#00C8FF]/50"
+              <FormField
+                label={<>Merchant / vendor {ocrMetadata && ocrHint(`${Math.round(ocrMetadata.confidence.merchant * 100)}%`)}</>}
+                required
+                error={merchantError}
+              >
+                {id => (
+                  <Input
+                    id={id}
+                    type="text"
+                    placeholder="e.g. Amazon Web Services Inc."
+                    value={merchant}
+                    onChange={e => setMerchant(e.target.value)}
+                    invalid={!!merchantError}
                     required
                   />
+                )}
+              </FormField>
+
+              <FormField label="Category" required>
+                {id => (
+                  <Select id={id} value={category} onChange={e => setCategory(e.target.value as ExpenseCategory)}>
+                    <option value="Meals">Meals & Dining</option>
+                    <option value="Travel">Travel & Flights</option>
+                    <option value="Taxi">Taxi & Local Transit</option>
+                    <option value="Hotel & Lodging">Hotel & Lodging</option>
+                    <option value="Cloud Services">Cloud Services & Hosting</option>
+                    <option value="Software Subscriptions">Software & SaaS Subscriptions</option>
+                    <option value="Office Supplies">Office Supplies & Stationery</option>
+                    <option value="Fuel & Mileage">Fuel & Mileage</option>
+                    <option value="Client Entertainment">Client Entertainment</option>
+                    <option value="Other">Other Miscellaneous</option>
+                  </Select>
+                )}
+              </FormField>
+
+              <FormField label={<>Transaction date {ocrHint('Normalized')}</>} required>
+                {id => <Input id={id} type="date" value={date} onChange={e => setDate(e.target.value)} required />}
+              </FormField>
+
+              <FormField label="City / location">
+                {id => <Input id={id} type="text" placeholder="e.g. Bengaluru, India" value={location} onChange={e => setLocation(e.target.value)} />}
+              </FormField>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title="Amount & payment" description="Totals as shown on the receipt, including tax." />
+            <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField
+                label={<>Total amount {ocrMetadata && ocrHint(`${Math.round(ocrMetadata.confidence.amount * 100)}%`)}</>}
+                required
+                error={amountError}
+                className="sm:col-span-2"
+              >
+                {id => (
+                  <div className="flex gap-2">
+                    <div className="w-32 shrink-0">
+                      <Select value={currency} onChange={e => setCurrency(e.target.value)} aria-label="Currency">
+                        <option value="INR">INR (₹)</option>
+                        <option value="USD">USD ($)</option>
+                        <option value="EUR">EUR (€)</option>
+                        <option value="GBP">GBP (£)</option>
+                        <option value="CAD">CAD (C$)</option>
+                        <option value="AUD">AUD (A$)</option>
+                        <option value="JPY">JPY (¥)</option>
+                      </Select>
+                    </div>
+                    <div className="flex-1">
+                      <Input
+                        id={id}
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={amount || ''}
+                        onChange={e => setAmount(parseFloat(e.target.value) || 0)}
+                        invalid={!!amountError}
+                        className="tabular font-medium"
+                        required
+                      />
+                    </div>
+                  </div>
+                )}
+              </FormField>
+
+              <FormField label="Tax / GST amount" hint="Leave blank if the receipt shows no tax.">
+                {id => (
+                  <Input
+                    id={id}
+                    type="number"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={taxAmount || ''}
+                    onChange={e => setTaxAmount(parseFloat(e.target.value) || 0)}
+                    className="tabular"
+                  />
+                )}
+              </FormField>
+
+              <FormField label="Payment method">
+                {id => (
+                  <Select id={id} value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}>
+                    <option value="UPI">UPI / Instant Transfer</option>
+                    <option value="CORPORATE_CARD">Corporate Credit Card</option>
+                    <option value="BANK_TRANSFER">Bank Wire Transfer</option>
+                    <option value="CASH">Cash</option>
+                    <option value="CHEQUE">Cheque</option>
+                  </Select>
+                )}
+              </FormField>
+
+              <FormField label="GSTIN / vendor tax ID" hint="15-character GSTIN, if shown on the invoice.">
+                {id => (
+                  <Input id={id} type="text" placeholder="e.g. 29ABCDE1234F1Z5" value={gstNumber} onChange={e => setGstNumber(e.target.value)} className="uppercase" />
+                )}
+              </FormField>
+
+              <FormField label="Invoice / reference #">
+                {id => <Input id={id} type="text" placeholder="e.g. INV-2026-9812" value={referenceNumber} onChange={e => setReferenceNumber(e.target.value)} />}
+              </FormField>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title="Business context" description="Why this expense was necessary." />
+            <CardBody className="space-y-5">
+              <FormField label="Business purpose & justification" required>
+                {id => (
+                  <Textarea
+                    id={id}
+                    rows={3}
+                    placeholder="Briefly explain the business necessity for this expenditure…"
+                    value={businessPurpose}
+                    onChange={e => setBusinessPurpose(e.target.value)}
+                    required
+                  />
+                )}
+              </FormField>
+
+              {/* Line items */}
+              <div>
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <div>
+                    <Label>Itemized breakdown</Label>
+                    <p className="text-xs text-muted mt-0.5">Optional. Add one row per item on the receipt.</p>
+                  </div>
+                  <Button variant="secondary" size="sm" icon={<Plus />} onClick={handleAddLineItem}>
+                    Add line item
+                  </Button>
                 </div>
-              </div>
 
-              {/* Date */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400 flex items-center justify-between">
-                  <span>Transaction Date *</span>
-                  {ocrMetadata && <span className="text-[10px] text-[#00C8FF] font-bold">⚡ Normalized</span>}
-                </label>
-                <input
-                  type="date"
-                  value={date}
-                  onChange={e => setDate(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00C8FF]/50"
-                  required
-                />
+                {lineItems.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-line px-4 py-6 text-center text-sm text-muted">No line items added.</div>
+                ) : (
+                  <div className="rounded-md border border-line overflow-hidden">
+                    <div className="hidden sm:grid grid-cols-12 gap-2 bg-slate-50 px-3 py-2 text-2xs font-semibold uppercase tracking-wide text-muted border-b border-line">
+                      <span className="col-span-6">Description</span>
+                      <span className="col-span-3 text-right">Amount</span>
+                      <span className="col-span-2 text-right">Tax</span>
+                      <span className="col-span-1" />
+                    </div>
+                    <ul className="divide-y divide-line">
+                      {lineItems.map((item, idx) => (
+                        <li key={item.id} className="grid grid-cols-12 gap-2 items-center px-3 py-2">
+                          <div className="col-span-12 sm:col-span-6">
+                            <Input
+                              type="text"
+                              placeholder="Item description"
+                              aria-label={`Line ${idx + 1} description`}
+                              value={item.description}
+                              onChange={e => handleLineItemChange(item.id, 'description', e.target.value)}
+                              className="h-8"
+                            />
+                          </div>
+                          <div className="col-span-6 sm:col-span-3">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              placeholder="Amount"
+                              aria-label={`Line ${idx + 1} amount`}
+                              value={item.amount || ''}
+                              onChange={e => handleLineItemChange(item.id, 'amount', parseFloat(e.target.value) || 0)}
+                              className="h-8 text-right tabular"
+                            />
+                          </div>
+                          <div className="col-span-4 sm:col-span-2">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              placeholder="Tax"
+                              aria-label={`Line ${idx + 1} tax`}
+                              value={item.taxAmount || ''}
+                              onChange={e => handleLineItemChange(item.id, 'taxAmount', parseFloat(e.target.value) || 0)}
+                              className="h-8 text-right tabular"
+                            />
+                          </div>
+                          <div className="col-span-2 sm:col-span-1 text-right">
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => handleRemoveLineItem(item.id)}
+                              aria-label={`Remove line ${idx + 1}`}
+                              className="hover:text-danger hover:bg-danger-soft"
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="grid grid-cols-12 gap-2 bg-slate-50 px-3 py-2 text-xs border-t border-line">
+                      <span className="col-span-6 font-medium text-ink">Items total</span>
+                      <span className="col-span-3 text-right font-medium text-ink tabular">{formatMoney(lineItemsTotal)}</span>
+                      <span className="col-span-2 text-right text-muted tabular">{formatMoney(lineItemsTax)}</span>
+                    </div>
+                  </div>
+                )}
               </div>
+            </CardBody>
+          </Card>
 
-              {/* Tax Amount */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">Tax / GST Amount</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={taxAmount || ''}
-                  onChange={e => setTaxAmount(parseFloat(e.target.value) || 0)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-[#00C8FF]/50"
-                />
-              </div>
-
-              {/* GST / Tax Number */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">GSTIN / Vendor Tax ID</label>
-                <input
-                  type="text"
-                  placeholder="e.g. 29ABCDE1234F1Z5"
-                  value={gstNumber}
-                  onChange={e => setGstNumber(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white uppercase focus:outline-none focus:border-[#00C8FF]/50"
-                />
-              </div>
-
-              {/* Reference / Invoice Number */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">Invoice / Reference #</label>
-                <input
-                  type="text"
-                  placeholder="e.g. INV-2026-9812"
-                  value={referenceNumber}
-                  onChange={e => setReferenceNumber(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00C8FF]/50"
-                />
-              </div>
-
-              {/* Payment Method */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">Payment Method</label>
-                <select
-                  value={paymentMethod}
-                  onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}
-                  className="w-full bg-[#090A0F] border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00C8FF]/50"
-                >
-                  <option value="UPI">UPI / Instant Transfer</option>
-                  <option value="CORPORATE_CARD">Corporate Credit Card</option>
-                  <option value="BANK_TRANSFER">Bank Wire Transfer</option>
-                  <option value="CASH">Cash</option>
-                  <option value="CHEQUE">Cheque</option>
-                </select>
-              </div>
-
-              {/* Location */}
-              <div className="space-y-1.5">
-                <label className="text-xs text-gray-400">City / Location</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Bengaluru, India"
-                  value={location}
-                  onChange={e => setLocation(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00C8FF]/50"
-                />
-              </div>
-
-              {/* Business Purpose */}
-              <div className="space-y-1.5 sm:col-span-2">
-                <label className="text-xs text-gray-400">Business Purpose & Justification *</label>
-                <textarea
-                  rows={2}
-                  placeholder="Briefly explain the business necessity for this expenditure..."
-                  value={businessPurpose}
-                  onChange={e => setBusinessPurpose(e.target.value)}
-                  className="w-full bg-[#090A0F]/50 border border-white/[0.06] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-[#00C8FF]/50"
-                  required
-                />
-              </div>
+          {/* Submit bar */}
+          <div className="sticky bottom-0 z-10 -mx-4 sm:mx-0 border-t sm:border border-line bg-white/95 backdrop-blur-sm px-4 py-3 sm:rounded-card sm:shadow-raised flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+            <p className="text-xs text-muted hidden md:block whitespace-nowrap">
+              Fields marked <span className="text-danger">*</span> are required.
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row gap-2">
+              <Button variant="ghost" onClick={() => setCurrentTab('expenses')}>
+                Cancel
+              </Button>
+              <Button variant="secondary" onClick={e => handleSubmit(e, true)}>
+                Save as draft
+              </Button>
+              <Button type="submit" icon={<Check />} onClick={() => setSubmitAttempted(true)}>
+                Submit for approval
+              </Button>
             </div>
+          </div>
+        </form>
 
-            {/* Line Items Itemization */}
-            <div className="space-y-3 pt-2">
-              <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
-                <span className="text-xs font-bold text-white uppercase tracking-wider">Itemized Line Breakdown</span>
+        {/* Receipt column */}
+        <div className="order-first xl:order-none space-y-4 xl:sticky xl:top-20">
+          <input
+            type="file"
+            id="receipt-file-uploader"
+            accept="image/*,application/pdf"
+            className="hidden"
+            onChange={e => {
+              if (e.target.files && e.target.files[0]) {
+                handleFileUpload(e.target.files[0]);
+              }
+            }}
+          />
+          <input
+            type="file"
+            id="camera-file-uploader"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={e => {
+              if (e.target.files && e.target.files[0]) {
+                handleFileUpload(e.target.files[0]);
+              }
+            }}
+          />
+
+          <Card>
+            <CardHeader title="Receipt" description="JPG, PNG, WEBP or PDF up to 10 MB." icon={<FileText />} />
+            <CardBody>
+              <div
+                className={cn(
+                  'rounded-md border-2 border-dashed px-4 py-6 text-center transition-colors',
+                  isDragging ? 'border-teal-600 bg-teal-50' : 'border-line bg-slate-50/60',
+                )}
+                onDragOver={e => {
+                  e.preventDefault();
+                  if (!isDragging) setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={e => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                    handleFileUpload(e.dataTransfer.files[0]);
+                  }
+                }}
+              >
+                {isScanning ? (
+                  <div className="flex flex-col items-center gap-3 py-2" role="status" aria-live="polite">
+                    <Spinner />
+                    <div className="w-full max-w-[220px] h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                      <div className="h-full bg-teal-600 transition-all duration-300" style={{ width: `${scanProgress}%` }} />
+                    </div>
+                    <div>
+                      <p className="text-sm font-medium text-ink">Reading receipt… {scanProgress}%</p>
+                      <p className="text-xs text-muted mt-0.5 max-w-xs">{scanStep}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center">
+                    <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white border border-line text-teal-700">
+                      <UploadCloud className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-medium text-ink">Drop a receipt here</p>
+                    <p className="text-xs text-muted mt-0.5">We'll scan it and fill in the form for you.</p>
+                    <div className="mt-4 grid w-full grid-cols-1 sm:grid-cols-2 gap-2">
+                      <Button variant="secondary" size="sm" icon={<UploadCloud />} onClick={() => document.getElementById('receipt-file-uploader')?.click()}>
+                        Browse file
+                      </Button>
+                      <Button variant="secondary" size="sm" icon={<Camera />} onClick={() => document.getElementById('camera-file-uploader')?.click()}>
+                        Take photo
+                      </Button>
+                    </div>
+                    <Button variant="ghost" size="sm" icon={<Video />} onClick={startCamera} className="mt-2 w-full">
+                      Scan with webcam
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </CardBody>
+
+            {receiptUrl && (
+              <CardBody className="pt-0 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-ink">Attached document</span>
+                  <Button variant="link" size="sm" icon={<ZoomIn />} onClick={() => setPreviewModalOpen(true)}>
+                    View full size
+                  </Button>
+                </div>
                 <button
                   type="button"
-                  onClick={handleAddLineItem}
-                  className="flex items-center gap-1 text-[11px] text-[#00C8FF] hover:text-[#00E0FF] font-bold cursor-pointer"
+                  onClick={() => setPreviewModalOpen(true)}
+                  className="group relative flex w-full items-center justify-center overflow-hidden rounded-md border border-line bg-slate-50 max-h-56 cursor-zoom-in"
+                  aria-label="View receipt full size"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add Line Item
+                  {isPdfReceipt ? (
+                    <div className="p-6 text-center">
+                      <FileText className="w-10 h-10 text-muted mx-auto" />
+                      <span className="mt-2 block text-sm font-medium text-ink">PDF invoice attached</span>
+                      <span className="block text-xs text-muted truncate max-w-[220px]">{receiptUrl.split('/').pop()}</span>
+                    </div>
+                  ) : (
+                    <img src={receiptUrl} alt="Uploaded receipt" className="w-full h-auto max-h-56 object-contain" />
+                  )}
+                  <span className="absolute right-2 top-2 rounded-md bg-white/90 p-1.5 text-ink shadow-sm opacity-0 group-hover:opacity-100 transition-opacity">
+                    <Eye className="w-4 h-4" />
+                  </span>
                 </button>
-              </div>
+              </CardBody>
+            )}
+          </Card>
 
-              {lineItems.map((item, idx) => (
-                <div key={item.id} className="grid grid-cols-12 gap-2 items-center p-2.5 bg-white/[0.01] border border-white/[0.04] rounded-xl text-xs">
-                  <div className="col-span-6">
-                    <input
-                      type="text"
-                      placeholder="Item Description"
-                      value={item.description}
-                      onChange={e => handleLineItemChange(item.id, 'description', e.target.value)}
-                      className="w-full bg-transparent border-none p-1 text-xs text-white focus:ring-0"
-                    />
+          {/* Summary */}
+          <Card className="hidden xl:block">
+            <CardHeader title="Summary" />
+            <CardBody>
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Amount</dt>
+                  <dd className="font-medium text-ink tabular">{formatMoney(amount)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Tax / GST</dt>
+                  <dd className="text-ink tabular">{formatMoney(taxAmount)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Line items</dt>
+                  <dd className="text-ink tabular">{lineItems.length}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Receipt</dt>
+                  <dd>{receiptUrl ? <Badge tone="success">Attached</Badge> : <Badge tone="neutral">Not attached</Badge>}</dd>
+                </div>
+              </dl>
+              {ocrMetadata && (
+                <div className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-4 text-xs">
+                  <div className="rounded-md bg-slate-50 p-2.5">
+                    <span className="block text-muted">Extracted merchant</span>
+                    <span className="block font-medium text-ink truncate">{ocrMetadata.merchant || '—'}</span>
                   </div>
-                  <div className="col-span-3">
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="Amount"
-                      value={item.amount || ''}
-                      onChange={e => handleLineItemChange(item.id, 'amount', parseFloat(e.target.value) || 0)}
-                      className="w-full bg-transparent border-none p-1 text-xs text-right text-white font-mono focus:ring-0"
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="Tax"
-                      value={item.taxAmount || ''}
-                      onChange={e => handleLineItemChange(item.id, 'taxAmount', parseFloat(e.target.value) || 0)}
-                      className="w-full bg-transparent border-none p-1 text-xs text-right text-gray-400 font-mono focus:ring-0"
-                    />
-                  </div>
-                  <div className="col-span-1 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveLineItem(item.id)}
-                      className="text-gray-500 hover:text-rose-400 p-1 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="rounded-md bg-slate-50 p-2.5">
+                    <span className="block text-muted">Parsed amount</span>
+                    <span className="block font-medium text-ink tabular">{formatMoney(ocrMetadata.amount, ocrMetadata.currency)}</span>
                   </div>
                 </div>
-              ))}
-            </div>
-
-            {/* Action Buttons */}
-            <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.06]">
-              <button
-                type="button"
-                onClick={e => handleSubmit(e, true)}
-                className="px-4 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-gray-300 font-bold text-xs transition-colors cursor-pointer"
-              >
-                Save as Draft
-              </button>
-              <button
-                type="submit"
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white font-bold text-xs shadow-[0_0_20px_rgba(0,163,255,0.3)] transition-all cursor-pointer flex items-center gap-2"
-              >
-                <Check className="w-4 h-4" />
-                <span>Confirm & Submit Claim</span>
-              </button>
-            </div>
-          </form>
+              )}
+            </CardBody>
+          </Card>
         </div>
       </div>
 
-      {/* OCR Document Scanner & Side-by-Side Review Panel */}
-      <div className="space-y-6">
-        {/* Hidden inputs for File & Camera Capture */}
-        <input
-          type="file"
-          id="receipt-file-uploader"
-          accept="image/*,application/pdf"
-          className="hidden"
-          onChange={e => {
-            if (e.target.files && e.target.files[0]) {
-              handleFileUpload(e.target.files[0]);
-            }
-          }}
-        />
+      {/* Live webcam scanner */}
+      <Modal
+        open={isCameraOpen}
+        onClose={stopCamera}
+        size="md"
+        title="Scan receipt with camera"
+        description="Hold the receipt flat inside the frame, then capture."
+        footer={
+          <>
+            {availableCameras.length > 1 && !cameraError && (
+              <Button variant="ghost" icon={<RefreshCw />} onClick={cycleCamera} className="mr-auto">
+                Switch camera ({availableCameras.length})
+              </Button>
+            )}
+            <Button variant="secondary" onClick={stopCamera}>
+              Cancel
+            </Button>
+            <Button icon={<Camera />} onClick={capturePhotoFromCamera} disabled={!!cameraError || isCameraLoading}>
+              Capture & scan
+            </Button>
+          </>
+        }
+      >
+        <div className="relative rounded-md overflow-hidden bg-navy-900 aspect-[4/3] flex items-center justify-center">
+          <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
 
-        <input
-          type="file"
-          id="camera-file-uploader"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={e => {
-            if (e.target.files && e.target.files[0]) {
-              handleFileUpload(e.target.files[0]);
-            }
-          }}
-        />
-
-        {/* Receipt Drag & Drop Box */}
-        <div
-          className="glass-panel p-6 rounded-3xl flex flex-col items-center justify-center border-dashed border-2 border-[#ffffff0a] text-center min-h-[220px] relative transition-all duration-200"
-          onDragOver={e => e.preventDefault()}
-          onDrop={e => {
-            e.preventDefault();
-            if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-              handleFileUpload(e.dataTransfer.files[0]);
-            }
-          }}
-        >
-          {isScanning ? (
-            <div className="space-y-4 w-full flex flex-col items-center justify-center p-2">
-              <div className="relative w-16 h-16 rounded-full border-4 border-[#00C8FF]/20 border-t-[#00C8FF] animate-spin flex items-center justify-center" />
-              <div className="w-full max-w-[180px] bg-white/[0.05] h-1.5 rounded-full overflow-hidden">
-                <div className="bg-[#00C8FF] h-full transition-all duration-300" style={{ width: `${scanProgress}%` }} />
-              </div>
-              <div className="space-y-1 text-center">
-                <span className="text-[11px] text-[#00E0FF] font-bold tracking-wider uppercase block font-sans">
-                  REAL OCR SCANNING ({scanProgress}%)
-                </span>
-                <p className="text-[10px] text-gray-400 max-w-xs">{scanStep}</p>
-              </div>
+          {!isCameraLoading && !cameraError && (
+            <div className="absolute inset-5 border-2 border-dashed border-white/70 rounded-md pointer-events-none flex items-end justify-center pb-3">
+              <span className="text-xs text-white bg-navy-900/70 px-2.5 py-1 rounded">Align receipt inside the frame</span>
             </div>
-          ) : (
-            <div className="w-full space-y-4 flex flex-col items-center">
-              <div className="flex gap-3">
-                <div className="p-3 bg-[#00A3FF]/10 rounded-2xl text-[#00C8FF] animate-pulse">
-                  <UploadCloud className="w-6 h-6" />
-                </div>
-                <div className="p-3 bg-[#0077B6]/10 rounded-2xl text-[#00E0FF] animate-bounce">
-                  <Camera className="w-6 h-6" />
-                </div>
+          )}
+
+          {isCameraLoading && (
+            <div className="absolute inset-0 bg-navy-900/90 flex flex-col items-center justify-center gap-3 p-4 text-center">
+              <Spinner className="text-white" />
+              <span className="text-sm text-white">Requesting camera access…</span>
+            </div>
+          )}
+
+          {cameraError && (
+            <div className="absolute inset-0 bg-white p-5 flex flex-col items-center justify-center text-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-danger-soft text-danger">
+                <AlertTriangle className="w-5 h-5" />
               </div>
-
-              <div>
-                <h3 className="text-xs font-bold text-white uppercase tracking-wider font-sans">Real OCR Receipt Scanner</h3>
-                <p className="text-[10px] text-gray-400 font-sans mt-1">
-                  Supports <strong>JPG, PNG, WEBP & PDF</strong> invoices up to 10MB.<br />
-                  Drag & drop your bill or select an option below:
-                </p>
-              </div>
-
-              {/* Upload & Camera Action Buttons */}
-              <div className="grid grid-cols-2 gap-2.5 w-full pt-1">
-                <button
-                  type="button"
-                  onClick={() => document.getElementById('receipt-file-uploader')?.click()}
-                  className="py-2.5 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white text-xs font-bold font-sans flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <UploadCloud className="w-4 h-4 text-[#00C8FF]" />
-                  <span>Browse Document</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => document.getElementById('camera-file-uploader')?.click()}
-                  className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#00A3FF]/20 to-[#00C8FF]/20 border border-[#00C8FF]/40 text-[#00C8FF] text-xs font-bold font-sans flex items-center justify-center gap-1.5 transition-all cursor-pointer hover:bg-[#00C8FF]/30"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Take Photo</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={startCamera}
-                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white text-xs font-extrabold uppercase tracking-wider font-sans flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(0,163,255,0.3)] transition-all cursor-pointer"
-              >
-                <Video className="w-4 h-4" />
-                <span>Live WebCam Scanner</span>
-              </button>
+              <p className="max-w-xs text-sm text-ink leading-relaxed">{cameraError}</p>
             </div>
           )}
         </div>
+        <canvas ref={canvasRef} className="hidden" />
+      </Modal>
 
-        {/* Attached Receipt Document Preview Card */}
-        {receiptUrl && (
-          <div className="glass-panel p-5 rounded-3xl space-y-3 border border-[#00C8FF]/20 bg-gradient-to-b from-[#00A3FF]/5 to-transparent">
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
-              <span className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-[#00C8FF]" />
-                Attached Receipt Document
-              </span>
-              <button
-                type="button"
-                onClick={() => setPreviewModalOpen(true)}
-                className="text-[10px] text-[#00C8FF] hover:text-[#00E0FF] font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-                Expand View
-              </button>
+      {/* Receipt preview */}
+      <Modal open={previewModalOpen && !!receiptUrl} onClose={() => setPreviewModalOpen(false)} size="lg" title="Receipt preview">
+        {receiptUrl &&
+          (isPdfReceipt ? (
+            <iframe src={receiptUrl} title="PDF preview" className="w-full h-[65vh] rounded-md border border-line" />
+          ) : (
+            <div className="flex items-center justify-center rounded-md bg-slate-50 p-2">
+              <img src={receiptUrl} alt="Receipt full size" className="max-w-full max-h-[65vh] object-contain" />
             </div>
-
-            <div className="relative rounded-2xl overflow-hidden bg-black/40 border border-white/10 max-h-52 flex items-center justify-center group">
-              {receiptUrl.includes('application/pdf') || receiptUrl.endsWith('.pdf') ? (
-                <div className="p-8 text-center space-y-2">
-                  <FileText className="w-12 h-12 text-[#00C8FF] mx-auto animate-pulse" />
-                  <span className="text-xs text-white font-bold block">PDF Invoice Attached</span>
-                  <span className="text-[10px] text-gray-400 block truncate max-w-xs">{receiptUrl.split('/').pop()}</span>
-                </div>
-              ) : (
-                <img
-                  src={receiptUrl}
-                  alt="Receipt Scan"
-                  className="w-full h-auto max-h-48 object-contain transition-transform group-hover:scale-105"
-                />
-              )}
-            </div>
-
-            {ocrMetadata && (
-              <div className="grid grid-cols-2 gap-2 pt-1 text-[10px]">
-                <div className="p-2 bg-white/[0.02] border border-white/[0.04] rounded-xl">
-                  <span className="text-gray-400 block">Extracted Merchant</span>
-                  <span className="font-bold text-white truncate block">{ocrMetadata.merchant}</span>
-                </div>
-                <div className="p-2 bg-white/[0.02] border border-white/[0.04] rounded-xl">
-                  <span className="text-gray-400 block">Parsed Amount</span>
-                  <span className="font-bold text-[#00E0FF] block">${ocrMetadata.amount}</span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Live WebCam Camera Modal */}
-        {isCameraOpen && (
-          <div className="fixed inset-0 z-[9999] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-lg glass-panel rounded-3xl p-5 sm:p-6 border border-[#00C8FF]/30 space-y-4 relative shadow-[0_0_50px_rgba(0,163,255,0.3)] animate-scaleUp my-auto">
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2 font-sans">
-                  <Camera className="w-4 h-4 text-[#00C8FF]" />
-                  Live Receipt Camera Scanner
-                </h3>
-                <div className="flex items-center gap-2">
-                  {availableCameras.length > 1 && !cameraError && (
-                    <button
-                      type="button"
-                      onClick={cycleCamera}
-                      title="Switch Camera"
-                      className="px-2.5 py-1 bg-[#00C8FF]/10 hover:bg-[#00C8FF]/20 text-[#00C8FF] rounded-lg text-xs font-semibold flex items-center gap-1 border border-[#00C8FF]/30 transition-colors cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Switch Camera ({availableCameras.length})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={stopCamera}
-                    className="text-gray-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative rounded-2xl overflow-hidden bg-black aspect-[4/3] flex items-center justify-center border border-white/10 shadow-inner">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover"
-                />
-
-                {!isCameraLoading && !cameraError && (
-                  <div className="absolute inset-5 border-2 border-dashed border-[#00C8FF]/60 rounded-xl pointer-events-none flex items-center justify-center">
-                    <span className="text-[10px] text-[#00C8FF] font-bold uppercase tracking-widest bg-black/70 px-3 py-1 rounded-full font-sans border border-[#00C8FF]/30">
-                      Align Receipt Inside Frame
-                    </span>
-                  </div>
-                )}
-
-                {isCameraLoading && (
-                  <div className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center space-y-3 font-sans p-4 text-center z-10">
-                    <div className="w-10 h-10 border-2 border-[#00C8FF] border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs text-[#00C8FF] font-semibold">
-                      Requesting Camera Access...
-                    </span>
-                  </div>
-                )}
-
-                {cameraError && (
-                  <div className="absolute inset-0 bg-black/95 p-5 border border-rose-500/30 text-rose-300 text-xs rounded-2xl flex flex-col items-center justify-center text-center font-sans space-y-3 z-10">
-                    <AlertTriangle className="w-8 h-8 text-rose-400 mb-1" />
-                    <p className="max-w-xs text-rose-200 leading-relaxed">{cameraError}</p>
-                  </div>
-                )}
-              </div>
-
-              <canvas ref={canvasRef} className="hidden" />
-
-              <div className="flex gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={stopCamera}
-                  className="flex-1 py-3 rounded-xl border border-white/10 text-xs text-gray-300 font-bold uppercase tracking-wider font-sans hover:bg-white/5 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={capturePhotoFromCamera}
-                  disabled={!!cameraError || isCameraLoading}
-                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white text-xs font-extrabold uppercase tracking-wider font-sans flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(0,163,255,0.4)] transition-all cursor-pointer disabled:opacity-50"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Capture & Run OCR</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Lightbox / Expanded Receipt Preview Modal */}
-        {previewModalOpen && receiptUrl && (
-          <div className="fixed inset-0 z-[9999] bg-black/90 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-3xl glass-panel rounded-3xl p-5 border border-[#00C8FF]/30 space-y-4 relative my-auto max-h-[90vh] flex flex-col">
-              <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#00C8FF]" />
-                  Original Receipt Inspection View
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setPreviewModalOpen(false)}
-                  className="text-gray-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-auto rounded-2xl bg-black/50 p-2 flex items-center justify-center">
-                {receiptUrl.includes('application/pdf') || receiptUrl.endsWith('.pdf') ? (
-                  <iframe src={receiptUrl} title="PDF Preview" className="w-full h-[600px] rounded-xl border border-white/10" />
-                ) : (
-                  <img src={receiptUrl} alt="Expanded Receipt" className="max-w-full max-h-[600px] object-contain rounded-xl" />
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+          ))}
+      </Modal>
     </div>
   );
 };

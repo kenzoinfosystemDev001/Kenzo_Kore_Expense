@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -8,33 +8,54 @@ import { CreateExpenseView } from './components/CreateExpenseView';
 import { ApprovalQueueView } from './components/ApprovalQueueView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
-import { AIChatAssistant } from './components/AIChatAssistant';
 import { ApprovedExpenseModal } from './components/ApprovedExpenseModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
-import { ErrorBoundary } from './components/ErrorBoundary';
-
 import { AuthView } from './components/AuthView';
+import { KenzoLogo } from './components/KenzoLogo';
+import { Spinner } from './components/ui';
+
+const ADMIN_ONLY_TABS = ['approvals', 'analytics', 'settings'];
 
 function App() {
-  const { currentTab, isAuthenticated, authLoading, isPasswordModalOpen, closePasswordModal } = useApp();
-  const [collapsed, setCollapsed] = useState(true);
+  const { currentTab, setCurrentTab, currentUser, isAuthenticated, authLoading, isPasswordModalOpen, closePasswordModal } = useApp();
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Loading state during token validation on mount
+  // A new sign-in always starts on the dashboard, not the previous user's last screen
+  const lastUserId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = isAuthenticated ? currentUser?.id : undefined;
+    if (id && lastUserId.current !== undefined && lastUserId.current !== id) setCurrentTab('dashboard');
+    if (!isAuthenticated) setCurrentTab('dashboard');
+    if (id) lastUserId.current = id;
+  }, [isAuthenticated, currentUser?.id, setCurrentTab]);
+
+  // Employees never land on admin-only screens
+  useEffect(() => {
+    if (currentUser?.role === 'Employee' && ADMIN_ONLY_TABS.includes(currentTab)) setCurrentTab('dashboard');
+  }, [currentUser?.role, currentTab, setCurrentTab]);
+
+  // Scroll to top when switching screens
+  useEffect(() => {
+    document.getElementById('app-scroll')?.scrollTo({ top: 0 });
+  }, [currentTab]);
+
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#030712] flex flex-col items-center justify-center space-y-4 text-white font-sans">
-        <div className="w-12 h-12 rounded-full border-2 border-[#00A3FF] border-t-transparent animate-spin" />
-        <span className="text-xs text-[#00C8FF] font-semibold tracking-widest uppercase">Validating Enterprise Session...</span>
+      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-4">
+        <KenzoLogo size={40} className="w-10 h-10" />
+        <div className="flex items-center gap-2 text-sm text-muted">
+          <Spinner className="w-4 h-4" />
+          Loading your workspace…
+        </div>
       </div>
     );
   }
 
-  // If not logged in, render authentication view
   if (!isAuthenticated) {
     return <AuthView />;
   }
 
-  // Render correct panel
   const renderActiveView = () => {
     switch (currentTab) {
       case 'dashboard':
@@ -54,47 +75,27 @@ function App() {
     }
   };
 
-  const showChatAssistant = currentTab === 'dashboard' || currentTab === 'analytics';
-
   return (
-    <div className="flex min-h-screen font-sans selection:bg-[#00A3FF] selection:text-white relative transition-colors duration-300">
-      {/* Global Root Modals */}
+    <div className="flex min-h-screen bg-canvas">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:shadow-raised"
+      >
+        Skip to content
+      </a>
+
       <ApprovedExpenseModal />
       <ChangePasswordModal isOpen={isPasswordModalOpen} onClose={closePasswordModal} />
+      <canvas id="confetti-canvas" className="pointer-events-none fixed inset-0 z-[90] h-screen w-screen" />
 
-      {/* Dynamic Confetti Canvas placement holder */}
-      <canvas id="confetti-canvas" />
+      {mobileOpen && <div className="fixed inset-0 z-40 bg-navy-900/50 lg:hidden" onClick={() => setMobileOpen(false)} aria-hidden />}
 
-      {/* Mobile Sidebar Overlay Backdrop */}
-      {!collapsed && (
-        <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 md:hidden"
-          onClick={() => setCollapsed(true)}
-        />
-      )}
+      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} />
 
-      {/* Sidebar Navigation */}
-      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} />
-
-      {/* Main Container */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto">
-        <Header collapsed={collapsed} setCollapsed={setCollapsed} />
-
-        {/* Dynamic page container */}
-        <main className="flex-1 p-6 md:p-8 space-y-8 max-w-7xl w-full mx-auto pb-16">
-          <div className="grid grid-cols-1 xl:grid-cols-4 gap-8 items-start">
-            {/* Active module view */}
-            <div className={`${showChatAssistant ? 'xl:col-span-3' : 'xl:col-span-4'} space-y-8`}>
-              {renderActiveView()}
-            </div>
-
-            {/* Chat Assistant Sidebar widget */}
-            {showChatAssistant && (
-              <div className="xl:col-span-1 sticky top-28 hidden xl:block">
-                <AIChatAssistant />
-              </div>
-            )}
-          </div>
+      <div id="app-scroll" className="relative flex h-screen min-w-0 flex-1 flex-col overflow-y-auto">
+        <Header onMenuClick={() => setMobileOpen(true)} />
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 focus:outline-none">
+          {renderActiveView()}
         </main>
       </div>
     </div>

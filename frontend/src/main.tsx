@@ -4,12 +4,15 @@ import './index.css'
 import App from './App.tsx'
 import { AppProvider } from './AppContext'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
+import { FeedbackProvider } from './components/ui'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <AppProvider>
-        <App />
+        <FeedbackProvider>
+          <App />
+        </FeedbackProvider>
       </AppProvider>
     </ErrorBoundary>
   </StrictMode>,

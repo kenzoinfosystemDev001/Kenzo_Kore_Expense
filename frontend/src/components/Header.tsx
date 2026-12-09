@@ -1,207 +1,250 @@
-import React, { useState } from 'react';
-import { useApp, API_BASE_URL } from '../AppContext';
-import { KenzoLogo } from './KenzoLogo';
-import { ChangePasswordModal } from './ChangePasswordModal';
-import {
-  Menu,
-  Bell,
-  Search,
-  LogOut,
-  UploadCloud,
-  Key,
-  Sun,
-  Moon
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useApp } from '../AppContext';
+import { Avatar, Button, RoleBadge, cn, useToast } from './ui';
+import { Menu, Bell, LogOut, Camera, KeyRound, CheckSquare, ChevronDown, AlertTriangle, Info, CheckCircle2 } from 'lucide-react';
 
 interface HeaderProps {
-  collapsed: boolean;
-  setCollapsed: (collapsed: boolean) => void;
+  onMenuClick: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ collapsed, setCollapsed }) => {
-  const { currentUser, expenses, logout, updateUserAvatar, uploadAvatarImage, openPasswordModal, theme, toggleTheme } = useApp();
-  const [showBellDropdown, setShowBellDropdown] = useState(false);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+const PAGE_TITLES: Record<string, { title: string; employeeTitle?: string }> = {
+  dashboard: { title: 'Dashboard' },
+  expenses: { title: 'All Expenses', employeeTitle: 'My Expenses' },
+  'new-expense': { title: 'New Expense' },
+  approvals: { title: 'Approvals' },
+  analytics: { title: 'Reports & Analytics' },
+  settings: { title: 'Settings' },
+};
 
-  const handleHeaderAvatarUpload = async (file: File) => {
+/** Closes a popover on outside click or Escape. */
+const useDismiss = (open: boolean, close: () => void) => {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, close]);
+  return ref;
+};
+
+export const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
+  const { currentUser, expenses, logout, updateUserAvatar, uploadAvatarImage, openPasswordModal, currentTab, setCurrentTab } = useApp();
+  const toast = useToast();
+  const [bellOpen, setBellOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const bellRef = useDismiss(bellOpen, () => setBellOpen(false));
+  const menuRef = useDismiss(menuOpen, () => setMenuOpen(false));
+
+  const isEmployee = currentUser?.role === 'Employee';
+  const page = PAGE_TITLES[currentTab] || PAGE_TITLES.dashboard;
+  const title = isEmployee && page.employeeTitle ? page.employeeTitle : page.title;
+
+  const handleAvatarUpload = async (file: File) => {
     if (!currentUser) return;
     setUploadingAvatar(true);
     try {
       const avatarUrl = await uploadAvatarImage(file);
       await updateUserAvatar(currentUser.id, avatarUrl);
+      toast.success('Profile photo updated');
     } catch (err: any) {
       console.error('Header avatar upload error:', err);
-      alert(err.message || 'Failed to upload avatar image from device');
+      toast.error('Could not update profile photo', err?.message);
     } finally {
       setUploadingAvatar(false);
+      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
-  // Derive notifications from recent expenses or actions
-  const pendingApprovalsCount = expenses.filter(e => e.status === 'Pending Manager' || e.status === 'Pending Finance').length;
-  const returnedCount = expenses.filter(e => e.status === 'Returned' && e.employeeId === 'emp_1').length;
+  // Notifications derived from live expense data
+  const pendingApprovalsCount = expenses.filter(
+    e => e.status === 'Submitted' || e.status === 'Pending Manager' || e.status === 'Pending Finance',
+  ).length;
+  const returnedCount = expenses.filter(e => e.status === 'Returned' && e.employeeId === currentUser?.id).length;
+  const rejectedCount = expenses.filter(e => e.status === 'Rejected' && e.employeeId === currentUser?.id).length;
 
-  const notifications = [
-    ...(returnedCount > 0
-      ? [
-          {
-            id: 'n1',
-            title: 'Claim Returned for Review',
-            text: `You have ${returnedCount} expense claim returned for corrections.`,
-            type: 'warning'
-          }
-        ]
-      : []),
-    ...(currentUser?.role === 'Admin' || currentUser?.role === 'Super Admin'
-      ? [
-          {
-            id: 'n2',
-            title: 'Approval Queue Alert',
-            text: `You have ${pendingApprovalsCount} expenses awaiting review in approval queue.`,
-            type: 'info'
-          }
-        ]
-      : []),
-    {
-      id: 'n3',
-      title: 'Welcome to Kenzo Kore',
-      text: 'Your enterprise expense account is successfully set up.',
-      type: 'success'
-    }
-  ];
+  const notifications: { id: string; title: string; text: string; tone: 'warning' | 'info' | 'danger'; tab: string }[] = [];
+  if (returnedCount > 0)
+    notifications.push({
+      id: 'returned',
+      title: 'Claims returned for changes',
+      text: `${returnedCount} of your claim${returnedCount === 1 ? ' was' : 's were'} returned for corrections.`,
+      tone: 'warning',
+      tab: 'expenses',
+    });
+  if (rejectedCount > 0 && isEmployee)
+    notifications.push({
+      id: 'rejected',
+      title: 'Claims rejected',
+      text: `${rejectedCount} of your claim${rejectedCount === 1 ? ' was' : 's were'} rejected.`,
+      tone: 'danger',
+      tab: 'expenses',
+    });
+  if (!isEmployee && pendingApprovalsCount > 0)
+    notifications.push({
+      id: 'approvals',
+      title: 'Approvals waiting',
+      text: `${pendingApprovalsCount} expense${pendingApprovalsCount === 1 ? '' : 's'} awaiting review.`,
+      tone: 'info',
+      tab: 'approvals',
+    });
+
+  const toneIcon = {
+    warning: <AlertTriangle className="w-4 h-4 text-warning" />,
+    danger: <AlertTriangle className="w-4 h-4 text-danger" />,
+    info: <Info className="w-4 h-4 text-info" />,
+  };
 
   return (
-    <header className="glass-panel sticky top-0 z-40 w-full border-b border-[#00C8FF]/15 px-4 md:px-6 py-4 flex items-center justify-between h-20">
-      <div className="flex items-center gap-4">
-        {/* Toggle Sidebar Button */}
-        <button
-          onClick={() => setCollapsed(!collapsed)}
-          className="text-gray-400 hover:text-white p-2 hover:bg-white/[0.04] rounded-lg transition-colors duration-200"
-        >
-          <Menu className="w-5 h-5" />
-        </button>
+    <header className="sticky top-0 z-40 flex h-16 w-full items-center gap-3 border-b border-line bg-white/95 px-4 backdrop-blur-sm md:px-6">
+      <button
+        type="button"
+        onClick={onMenuClick}
+        className="rounded-md p-2 text-muted hover:bg-slate-100 hover:text-ink lg:hidden cursor-pointer"
+        aria-label="Open navigation"
+      >
+        <Menu className="w-5 h-5" />
+      </button>
 
-        {/* Global Search Bar */}
-        <div className="relative hidden sm:block">
-          <Search className="w-4 h-4 text-[#00C8FF] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search dashboard... (CMD+K)"
-            className="pl-9 pr-4 py-1.5 w-64 bg-[#030712]/60 border border-[#00C8FF]/15 focus:border-[#00C8FF] rounded-xl text-xs text-white placeholder-gray-500 focus:outline-none transition-all duration-200"
-          />
+      <h1 className="truncate text-base font-semibold text-ink">{title}</h1>
+
+      <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+        {/* Contextual primary action */}
+        {!isEmployee && currentTab !== 'approvals' && pendingApprovalsCount > 0 && (
+          <Button size="sm" variant="secondary" icon={<CheckSquare />} onClick={() => setCurrentTab('approvals')}>
+            <span className="hidden sm:inline">Review queue</span>
+            <span className="rounded bg-teal-50 px-1.5 text-2xs font-semibold text-teal-800 tabular">{pendingApprovalsCount}</span>
+          </Button>
+        )}
+
+        {/* Notifications */}
+        <div className="relative" ref={bellRef}>
+          <button
+            type="button"
+            onClick={() => setBellOpen(o => !o)}
+            className="relative rounded-md p-2 text-muted hover:bg-slate-100 hover:text-ink cursor-pointer"
+            aria-label={`Notifications${notifications.length ? `, ${notifications.length} new` : ''}`}
+            aria-expanded={bellOpen}
+            aria-haspopup="true"
+          >
+            <Bell className="w-[18px] h-[18px]" />
+            {notifications.length > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger ring-2 ring-white" />}
+          </button>
+          {bellOpen && (
+            <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-white shadow-overlay animate-slide-up">
+              <div className="border-b border-line px-4 py-3 text-sm font-semibold text-ink">Notifications</div>
+              {notifications.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-muted">
+                  <CheckCircle2 className="w-5 h-5 text-success" />
+                  You're all caught up.
+                </div>
+              ) : (
+                <ul className="max-h-72 divide-y divide-line overflow-y-auto">
+                  {notifications.map(n => (
+                    <li key={n.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCurrentTab(n.tab);
+                          setBellOpen(false);
+                        }}
+                        className="flex w-full gap-3 px-4 py-3 text-left hover:bg-slate-50 cursor-pointer"
+                      >
+                        <span className="mt-0.5">{toneIcon[n.tone]}</span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium text-ink">{n.title}</span>
+                          <span className="block text-xs text-muted mt-0.5">{n.text}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
-      </div>
 
-      {/* Right section: Profile info & Logout */}
-      <div className="flex items-center gap-3">
-        {/* Active User Badge with Device Photo Upload */}
+        {/* Profile menu */}
         {currentUser && (
-          <div className="hidden lg:flex items-center gap-2.5 px-3 py-1.5 bg-[#030712]/60 border border-[#00C8FF]/15 rounded-xl">
+          <div className="relative" ref={menuRef}>
             <input
+              ref={fileRef}
               type="file"
-              id="header-user-avatar-input"
               accept="image/*"
               className="hidden"
-              onChange={e => e.target.files?.[0] && handleHeaderAvatarUpload(e.target.files[0])}
+              onChange={e => e.target.files?.[0] && handleAvatarUpload(e.target.files[0])}
             />
             <button
               type="button"
-              onClick={() => document.getElementById('header-user-avatar-input')?.click()}
-              className="relative group cursor-pointer shrink-0"
-              title="Click to upload profile photo from device"
+              onClick={() => setMenuOpen(o => !o)}
+              className="flex items-center gap-2 rounded-md py-1 pl-1 pr-1.5 hover:bg-slate-100 cursor-pointer"
+              aria-label="Account menu"
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
             >
-              <img
-                src={currentUser.avatar}
-                alt={currentUser.name}
-                className="w-7 h-7 rounded-full object-cover border border-[#00C8FF]/30 group-hover:opacity-75 transition-opacity shrink-0"
-                style={{ width: '28px', height: '28px', minWidth: '28px', minHeight: '28px', maxWidth: '28px', maxHeight: '28px' }}
-              />
-              <div className="absolute inset-0 flex items-center justify-center bg-black/40 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
-                <UploadCloud className="w-3 h-3 text-white" />
-              </div>
+              <Avatar src={currentUser.avatar} name={currentUser.name} size={30} className={cn(uploadingAvatar && 'opacity-50')} />
+              <span className="hidden lg:block text-left leading-tight">
+                <span className="block max-w-[140px] truncate text-sm font-medium text-ink">{currentUser.name}</span>
+                <span className="block text-2xs text-muted">{currentUser.role}</span>
+              </span>
+              <ChevronDown className="hidden lg:block w-4 h-4 text-muted" />
             </button>
-            <div className="flex flex-col text-left">
-              <span className="text-xs font-bold text-white leading-tight">{currentUser.name}</span>
-              <span className="text-[9px] text-[#00C8FF] uppercase tracking-wider font-semibold">{currentUser.role}</span>
-            </div>
+            {menuOpen && (
+              <div role="menu" className="absolute right-0 mt-2 w-64 rounded-lg border border-line bg-white py-1 shadow-overlay animate-slide-up">
+                <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+                  <Avatar src={currentUser.avatar} name={currentUser.name} size={36} />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-ink">{currentUser.name}</div>
+                    <div className="truncate text-xs text-muted">{currentUser.email}</div>
+                    <RoleBadge role={currentUser.role} className="mt-1" />
+                  </div>
+                </div>
+                {[
+                  {
+                    label: uploadingAvatar ? 'Uploading photo…' : 'Change profile photo',
+                    icon: Camera,
+                    onClick: () => fileRef.current?.click(),
+                  },
+                  { label: 'Change password', icon: KeyRound, onClick: openPasswordModal },
+                ].map(item => (
+                  <button
+                    key={item.label}
+                    role="menuitem"
+                    type="button"
+                    disabled={uploadingAvatar}
+                    onClick={() => {
+                      item.onClick();
+                      setMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2 text-sm text-ink hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <item.icon className="w-4 h-4 text-muted" />
+                    {item.label}
+                  </button>
+                ))}
+                <div className="my-1 border-t border-line" />
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={logout}
+                  className="flex w-full items-center gap-2.5 px-4 py-2 text-sm text-danger hover:bg-danger-soft cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Log out
+                </button>
+              </div>
+            )}
           </div>
         )}
-
-        {/* Notification Bell */}
-        <div className="relative">
-          <button
-            onClick={() => setShowBellDropdown(!showBellDropdown)}
-            className="p-2 rounded-xl text-gray-400 hover:text-white hover:bg-white/[0.04] transition-colors relative"
-          >
-            <Bell className="w-4 h-4" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-brand-orange-500 animate-ping" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-brand-orange-500" />
-          </button>
-
-          {showBellDropdown && (
-            <div className="absolute right-0 mt-3 w-80 rounded-2xl glass-panel border border-[#ffffff0c] shadow-2xl p-4 space-y-3 z-50 text-left">
-              <div className="flex justify-between items-center pb-2 border-b border-white/[0.05]">
-                <h4 className="text-xs font-semibold text-white">Notifications</h4>
-                <button className="text-[10px] text-brand-purple-400 hover:underline">Mark all read</button>
-              </div>
-              <div className="space-y-2 max-h-60 overflow-y-auto">
-                {notifications.map(n => (
-                  <div
-                    key={n.id}
-                    className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.04] text-xs space-y-1 hover:bg-white/[0.04] transition-colors"
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-white">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          n.type === 'warning'
-                            ? 'bg-amber-500'
-                            : n.type === 'success'
-                            ? 'bg-emerald-500'
-                            : 'bg-indigo-500'
-                        }`}
-                      />
-                      {n.title}
-                    </div>
-                    <p className="text-gray-400 font-sans leading-relaxed">{n.text}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Theme Switcher Toggle Button */}
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="p-2 rounded-xl text-gray-400 hover:text-white hover:bg-white/[0.04] transition-all duration-300 relative cursor-pointer group flex items-center justify-center border border-white/5 hover:border-[#00C8FF]/30"
-          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-        >
-          {theme === 'dark' ? (
-            <Sun className="w-4 h-4 text-amber-400 group-hover:rotate-45 transition-transform duration-300" />
-          ) : (
-            <Moon className="w-4 h-4 text-indigo-500 group-hover:-rotate-12 transition-transform duration-300" />
-          )}
-        </button>
-
-        {/* Change Password Button */}
-        <button
-          onClick={openPasswordModal}
-          className="flex items-center gap-1.5 bg-[#00A3FF]/10 border border-[#00C8FF]/20 hover:bg-[#00A3FF]/20 hover:border-[#00C8FF]/40 rounded-xl px-3 py-1.5 text-xs text-[#00C8FF] font-semibold transition-all duration-200 shadow-sm cursor-pointer"
-          title="Change your security password"
-        >
-          <Key className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Change Password</span>
-        </button>
-
-        {/* Direct Log Out Button */}
-        <button
-          onClick={logout}
-          className="flex items-center gap-2 bg-rose-500/10 border border-rose-500/20 hover:bg-rose-500/20 hover:border-rose-500/40 rounded-xl px-3.5 py-1.5 text-xs text-rose-400 font-semibold transition-all duration-200 shadow-sm cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>Log out</span>
-        </button>
       </div>
     </header>
   );

@@ -33,6 +33,7 @@ export class ExpensesController {
       where: isPrivileged ? {} : { employeeId: user.id },
       include: {
         employee: true,
+        department: { select: { name: true } },
         items: true,
         approvals: true,
       },
@@ -49,6 +50,7 @@ export class ExpensesController {
       where: { id },
       include: {
         employee: true,
+        department: { select: { name: true } },
         items: true,
         approvals: true,
       },
