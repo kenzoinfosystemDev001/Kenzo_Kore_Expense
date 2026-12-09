@@ -1,24 +1,28 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../AppContext';
 import { Expense, ExpenseStatus } from '../types';
 import { downloadFileAutomatically } from '../utils/downloadHelper';
 import { ReceiptViewer } from './ReceiptViewer';
-import {
-  Check,
-  X,
-  RotateCcw,
-  MessageSquare,
-  AlertTriangle,
-  FileText,
-  Download,
-  User,
-  ArrowRight,
-  TrendingDown,
-  AlertOctagon,
-  Sparkles,
-  Eye
-} from 'lucide-react';
+import { Check, X, RotateCcw, AlertTriangle, Download, Eye, Search, Clock, Wallet, ShieldAlert, CheckCircle2, Copy } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Input,
+  Label,
+  Modal,
+  PageHeader,
+  Select,
+  StatCard,
+  StatusBadge,
+  Textarea,
+  formatDate,
+  formatINR,
+  useToast,
+} from './ui';
 
 interface ActionModalState {
   isOpen: boolean;
@@ -29,31 +33,65 @@ interface ActionModalState {
 
 export const ApprovalQueueView: React.FC = () => {
   const { expenses, updateExpenseStatus, currentUser } = useApp();
+  const toast = useToast();
   const [comments, setComments] = useState<{ [key: string]: string }>({});
   const [viewerReceipt, setViewerReceipt] = useState<{ url: string; title: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [employeeFilter, setEmployeeFilter] = useState('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState<'oldest' | 'newest' | 'amount'>('oldest');
 
   // Action Reason Modal State
   const [actionModal, setActionModal] = useState<ActionModalState>({
     isOpen: false,
     expense: null,
     actionType: null,
-    reason: ''
+    reason: '',
   });
 
   const pendingExpenses = expenses.filter(
-    e => e.status === 'Submitted' || e.status === 'Pending Manager' || e.status === 'Pending Finance'
+    e => e.status === 'Submitted' || e.status === 'Pending Manager' || e.status === 'Pending Finance',
   );
 
+  const employeeOptions = useMemo(() => Array.from(new Set(pendingExpenses.map(e => e.employeeName))).sort(), [pendingExpenses]);
+  const categoryOptions = useMemo(() => Array.from(new Set(pendingExpenses.map(e => e.category))).sort(), [pendingExpenses]);
+
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = pendingExpenses.filter(e => {
+      if (employeeFilter !== 'ALL' && e.employeeName !== employeeFilter) return false;
+      if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
+      if (!q) return true;
+      return [e.title, e.merchant, e.employeeName, e.description, e.referenceNumber, e.id]
+        .filter(Boolean)
+        .some(v => String(v).toLowerCase().includes(q));
+    });
+    return list.sort((a, b) => {
+      if (sortBy === 'amount') return b.amount - a.amount;
+      const cmp = (a.date || '').localeCompare(b.date || '');
+      return sortBy === 'oldest' ? cmp : -cmp;
+    });
+  }, [pendingExpenses, search, employeeFilter, categoryFilter, sortBy]);
+
+  const totalPending = pendingExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const flaggedCount = pendingExpenses.filter(e => e.policyViolations.length > 0 || e.duplicateDetected).length;
+  const filtersActive = search || employeeFilter !== 'ALL' || categoryFilter !== 'ALL';
+
   const handleAction = (id: string, status: ExpenseStatus, customComment?: string) => {
-    const comment = customComment !== undefined ? customComment : (comments[id] || '');
+    const comment = customComment !== undefined ? customComment : comments[id] || '';
     updateExpenseStatus(id, status, comment);
 
     if (status === 'Approved' || status === 'Reimbursed') {
       confetti({
         particleCount: 80,
         spread: 50,
-        origin: { y: 0.7 }
+        origin: { y: 0.7 },
       });
+      toast.success('Expense approved');
+    } else if (status === 'Returned') {
+      toast.info('Expense returned to employee');
+    } else if (status === 'Rejected') {
+      toast.warning('Expense rejected');
     }
 
     // Clear comment box
@@ -74,7 +112,7 @@ export const ApprovalQueueView: React.FC = () => {
       isOpen: true,
       expense,
       actionType,
-      reason: initialReason
+      reason: initialReason,
     });
   };
 
@@ -83,7 +121,7 @@ export const ApprovalQueueView: React.FC = () => {
       isOpen: false,
       expense: null,
       actionType: null,
-      reason: ''
+      reason: '',
     });
   };
 
@@ -94,276 +132,262 @@ export const ApprovalQueueView: React.FC = () => {
     closeActionModal();
   };
 
-  const quickTags = actionModal.actionType === 'Returned'
-    ? ['Missing Receipt Image', 'GST Invoice Required', 'Incorrect Category', 'Policy Limit Clarification']
-    : ['Policy Violation', 'Duplicate Claim Submission', 'Unapproved Vendor', 'Non-reimbursable Expense'];
+  const quickTags =
+    actionModal.actionType === 'Returned'
+      ? ['Missing Receipt Image', 'GST Invoice Required', 'Incorrect Category', 'Policy Limit Clarification']
+      : ['Policy Violation', 'Duplicate Claim Submission', 'Unapproved Vendor', 'Non-reimbursable Expense'];
+
+  const isReturn = actionModal.actionType === 'Returned';
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* View Header */}
-      <div>
-        <h2 className="text-2xl font-extrabold text-white">Approval Queue</h2>
-        <p className="text-gray-400 text-xs mt-1">
-          Review, accept, reject or return submitted claims from employees of Kenzo Infosystems.
-        </p>
+    <div className="space-y-6">
+      <PageHeader title="Approvals" description="Review submitted claims and approve, return or reject them." />
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <StatCard label="Awaiting review" value={pendingExpenses.length} icon={<Clock />} tone="warning" hint="claims in the queue" />
+        <StatCard label="Pending amount" value={formatINR(totalPending)} icon={<Wallet />} tone="navy" hint="total value awaiting decision" />
+        <StatCard label="Flagged" value={flaggedCount} icon={<ShieldAlert />} tone={flaggedCount ? 'danger' : 'neutral'} hint="policy or duplicate warnings" />
       </div>
 
-      {pendingExpenses.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {pendingExpenses.map(exp => (
-            <div key={exp.id} className="glass-panel p-6 rounded-3xl space-y-4 border border-white/[0.05] hover:border-[#00C8FF]/20 transition-all flex flex-col justify-between">
-              <div className="space-y-3">
-                {/* Employee Header */}
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-brand-purple-950 flex items-center justify-center text-brand-purple-400 text-xs font-bold font-mono border border-brand-purple-500/10">
-                      {exp.employeeName[0]}
+      {/* Filters */}
+      <Card className="p-3 sm:p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-[minmax(220px,1fr)_180px_180px_160px_auto] gap-2 sm:gap-3 items-center">
+          <Input
+            leadingIcon={<Search />}
+            placeholder="Search title, merchant, employee or reference"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            aria-label="Search pending claims"
+          />
+          <Select value={employeeFilter} onChange={e => setEmployeeFilter(e.target.value)} aria-label="Filter by employee">
+            <option value="ALL">All employees</option>
+            {employeeOptions.map(n => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </Select>
+          <Select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} aria-label="Filter by category">
+            <option value="ALL">All categories</option>
+            {categoryOptions.map(c => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </Select>
+          <Select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} aria-label="Sort claims">
+            <option value="oldest">Oldest first</option>
+            <option value="newest">Newest first</option>
+            <option value="amount">Highest amount</option>
+          </Select>
+          {filtersActive ? (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setSearch('');
+                setEmployeeFilter('ALL');
+                setCategoryFilter('ALL');
+              }}
+            >
+              Clear
+            </Button>
+          ) : (
+            <span className="hidden lg:block" />
+          )}
+        </div>
+      </Card>
+
+      {pendingExpenses.length === 0 ? (
+        <Card>
+          <EmptyState icon={<CheckCircle2 />} title="All caught up" description="There are no claims waiting for review. New submissions will appear here." />
+        </Card>
+      ) : visible.length === 0 ? (
+        <Card>
+          <EmptyState icon={<Search />} title="No claims match your filters" description="Try a different search or clear the filters." />
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs text-muted">
+            Showing {visible.length} of {pendingExpenses.length} pending claim{pendingExpenses.length === 1 ? '' : 's'}
+          </p>
+          {visible.map(exp => (
+            <Card key={exp.id} className="overflow-hidden">
+              <div className="flex flex-col lg:flex-row">
+                {/* Claim details */}
+                <div className="flex-1 min-w-0 p-4 sm:p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar name={exp.employeeName} size={36} />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-ink truncate">{exp.employeeName}</div>
+                        <div className="text-xs text-muted truncate">
+                          {formatDate(exp.date)}
+                          {exp.departmentName ? ` · ${exp.departmentName}` : ''}
+                          {exp.referenceNumber ? ` · ${exp.referenceNumber}` : ''}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex flex-col">
-                      <span className="text-xs font-bold text-white leading-tight">{exp.employeeName}</span>
-                      <span className="text-[9px] text-gray-500 font-sans tracking-wide mt-0.5">{exp.id}</span>
+                    <div className="text-right shrink-0">
+                      <div className="text-lg font-semibold text-ink tabular">{formatINR(exp.amount)}</div>
+                      {exp.taxAmount > 0 && <div className="text-2xs text-muted tabular">incl. tax {formatINR(exp.taxAmount)}</div>}
                     </div>
                   </div>
-                  <span className="text-xs font-bold text-white bg-white/[0.04] px-2.5 py-1 rounded-lg">
-                    ₹{exp.amount.toFixed(2)}
-                  </span>
-                </div>
 
-                {/* Expense Details */}
-                <div className="space-y-1">
-                  <h4 className="text-sm font-bold text-white">{exp.title}</h4>
-                  <p className="text-[11px] text-gray-400 font-sans leading-relaxed line-clamp-2">
-                    {exp.description || 'No description provided.'}
-                  </p>
-                </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink">{exp.title}</h3>
+                    {exp.merchant && <p className="text-xs text-muted mt-0.5">{exp.merchant}</p>}
+                    <p className="text-sm text-muted mt-1.5 line-clamp-2">{exp.description || exp.businessPurpose || 'No description provided.'}</p>
+                  </div>
 
-                {/* Badges metadata */}
-                <div className="flex flex-wrap items-center gap-2 pt-1.5 text-[10px]">
-                  <span className="px-2.5 py-0.5 rounded-full bg-white/[0.02] border border-white/[0.05] text-gray-300">
-                    Category: {exp.category}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#1e1b4b] border border-brand-purple-500/20 text-brand-purple-300">
-                    Stage: {exp.status}
-                  </span>
-                  {exp.policyViolations.length > 0 && (
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 font-medium flex items-center gap-1 font-sans">
-                      <AlertTriangle className="w-3 h-3" />
-                      Policy Violation
-                    </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge status={exp.status} />
+                    <Badge tone="neutral">{exp.category}</Badge>
+                    {exp.paymentMethod && <Badge tone="neutral">{exp.paymentMethod}</Badge>}
+                    {exp.policyViolations.length > 0 && (
+                      <Badge tone="warning" title={exp.policyViolations.join('\n')}>
+                        <AlertTriangle className="w-3 h-3" />
+                        {exp.policyViolations.length} policy violation{exp.policyViolations.length === 1 ? '' : 's'}
+                      </Badge>
+                    )}
+                    {exp.duplicateDetected && (
+                      <Badge tone="danger">
+                        <Copy className="w-3 h-3" />
+                        Possible duplicate
+                      </Badge>
+                    )}
+                  </div>
+
+                  {exp.receiptUrl ? (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Eye />}
+                        onClick={() => setViewerReceipt({ url: exp.receiptUrl!, title: exp.title })}
+                        title="View the bill full size without downloading"
+                      >
+                        View bill
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<Download />}
+                        onClick={() => downloadFileAutomatically(exp.receiptUrl!, `${exp.title.replace(/\s+/g, '_')}_Bill`)}
+                        title="Download the attached bill (PDF or image)"
+                      >
+                        Download
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted">No receipt attached.</p>
                   )}
                 </div>
 
-                {/* Attached Bill / Receipt Download Link */}
-                {exp.receiptUrl && (
-                  <div className="pt-1 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setViewerReceipt({ url: exp.receiptUrl!, title: exp.title })}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#0077B6] to-[#00A3FF] hover:from-[#0088FF] hover:to-[#00C8FF] text-white text-[11px] font-semibold transition cursor-pointer"
-                      title="View the bill full size without downloading"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>View Bill</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => downloadFileAutomatically(exp.receiptUrl!, `${exp.title.replace(/\s+/g, '_')}_Bill`)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00A3FF]/10 border border-[#00C8FF]/30 hover:bg-[#00A3FF]/20 text-[#00C8FF] text-[11px] font-semibold transition cursor-pointer"
-                      title="Download uploaded document receipt automatically (PDF or Image)"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download Attached Bill / Receipt (PDF / Image)</span>
-                    </button>
+                {/* Decision panel */}
+                <div className="lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-line bg-slate-50/60 p-4 sm:p-5 flex flex-col gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`comment-${exp.id}`}>Approver note</Label>
+                    <Textarea
+                      id={`comment-${exp.id}`}
+                      rows={2}
+                      placeholder="Optional for approval"
+                      value={comments[exp.id] || ''}
+                      onChange={e => handleCommentChange(exp.id, e.target.value)}
+                      className="text-sm"
+                    />
                   </div>
-                )}
-              </div>
-
-              {/* Action Area */}
-              <div className="space-y-3 pt-3 border-t border-white/[0.04]">
-                <div className="flex items-center gap-2 bg-[#090A0F]/65 border border-white/[0.06] rounded-xl px-2.5 py-1.5 focus-within:border-[#00C8FF]/40 transition-colors">
-                  <MessageSquare className="w-3.5 h-3.5 text-gray-500" />
-                  <input
-                    type="text"
-                    placeholder="Approver comment note (optional for Accept)..."
-                    value={comments[exp.id] || ''}
-                    onChange={e => handleCommentChange(exp.id, e.target.value)}
-                    className="bg-transparent border-none text-[11px] w-full text-white placeholder-gray-500 font-sans focus:ring-0"
-                  />
-                </div>
-
-                {/* 3 Main Action Buttons: Accept, Returned, Reject */}
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    onClick={() => handleAction(exp.id, 'Approved')}
-                    className="flex items-center justify-center gap-1.5 bg-gradient-to-r from-[#0077B6] via-[#00A3FF] to-[#00C8FF] hover:from-[#0088FF] hover:to-[#00E0FF] text-white font-bold py-2 px-3 rounded-xl text-xs shadow-[0_0_15px_rgba(0,163,255,0.3)] transition cursor-pointer"
-                    title="Accept and approve this expense request"
-                  >
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                    <span>Accept</span>
-                  </button>
-                  
-                  <button
-                    onClick={() => openActionModal(exp, 'Returned')}
-                    className="flex items-center justify-center gap-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 font-bold py-2 px-3 rounded-xl text-xs transition border border-amber-500/25 cursor-pointer"
-                    title="Click to write reason and return claim to employee"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                    <span>Returned</span>
-                  </button>
-
-                  <button
-                    onClick={() => openActionModal(exp, 'Rejected')}
-                    className="flex items-center justify-center gap-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-bold py-2 px-3 rounded-xl text-xs transition border border-rose-500/25 cursor-pointer"
-                    title="Click to write reason and reject claim"
-                  >
-                    <X className="w-3.5 h-3.5 shrink-0" />
-                    <span>Reject</span>
-                  </button>
+                  <div className="grid grid-cols-3 lg:grid-cols-1 gap-2 mt-auto">
+                    <Button icon={<Check />} onClick={() => handleAction(exp.id, 'Approved')} title="Approve this expense">
+                      Approve
+                    </Button>
+                    <Button variant="secondary" icon={<RotateCcw />} onClick={() => openActionModal(exp, 'Returned')} title="Return to employee for corrections">
+                      Return
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      icon={<X />}
+                      onClick={() => openActionModal(exp, 'Rejected')}
+                      className="text-danger hover:bg-danger-soft hover:border-danger-border"
+                      title="Reject this expense"
+                    >
+                      Reject
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
+            </Card>
           ))}
-        </div>
-      ) : (
-        <div className="glass-panel p-12 rounded-3xl text-center border border-white/[0.04] bg-white/[0.01]">
-          <span className="text-gray-500 font-sans text-xs">No pending expenses in approval queue. All cleared!</span>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* RESPONSIVE REASON COMMENT MODAL FOR REJECT & RETURNED ACTIONS */}
-      {/* ========================================================================= */}
-      {actionModal.isOpen && actionModal.expense && actionModal.actionType && (
-        <div className="fixed inset-0 z-50 bg-[#030304]/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="glass-panel w-full max-w-lg rounded-3xl p-6 border border-white/[0.08] shadow-2xl space-y-5 text-left relative animate-fadeIn max-h-[90vh] flex flex-col justify-between">
-            {/* Modal Header */}
-            <div className="flex items-start justify-between pb-3 border-b border-white/[0.06]">
-              <div className="flex items-center gap-3">
-                <div className={`p-2.5 rounded-2xl ${
-                  actionModal.actionType === 'Returned' 
-                    ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' 
-                    : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                }`}>
-                  {actionModal.actionType === 'Returned' ? (
-                    <RotateCcw className="w-5 h-5" />
-                  ) : (
-                    <AlertOctagon className="w-5 h-5" />
-                  )}
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">
-                    {actionModal.actionType === 'Returned' ? 'Return Expense Request' : 'Reject Expense Request'}
-                  </h3>
-                  <p className="text-xs text-gray-400 mt-0.5">
-                    {actionModal.actionType === 'Returned'
-                      ? 'Specify the reason for returning this claim to the employee for review.'
-                      : 'Specify the reason for rejecting this claim.'}
-                  </p>
-                </div>
+      {/* Reason dialog for Reject & Return */}
+      <Modal
+        open={actionModal.isOpen && !!actionModal.expense && !!actionModal.actionType}
+        onClose={closeActionModal}
+        title={isReturn ? 'Return expense' : 'Reject expense'}
+        description={isReturn ? 'Tell the employee what to correct before resubmitting.' : 'Explain why this claim is being rejected.'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={closeActionModal}>
+              Cancel
+            </Button>
+            <Button variant={isReturn ? 'primary' : 'danger'} icon={isReturn ? <RotateCcw /> : <X />} onClick={submitActionModal}>
+              {isReturn ? 'Return to employee' : 'Reject expense'}
+            </Button>
+          </>
+        }
+      >
+        {actionModal.expense && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-slate-50 px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-ink truncate">{actionModal.expense.title}</div>
+                <div className="text-xs text-muted">Submitted by {actionModal.expense.employeeName}</div>
               </div>
-              <button
-                onClick={closeActionModal}
-                className="text-gray-400 hover:text-white p-1.5 hover:bg-white/[0.05] rounded-xl transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="text-sm font-semibold text-ink tabular">{formatINR(actionModal.expense.amount)}</div>
             </div>
 
-            {/* Expense Context Info Box */}
-            <div className="p-3.5 bg-white/[0.02] border border-white/[0.05] rounded-2xl flex items-center justify-between text-xs font-sans">
-              <div>
-                <span className="text-gray-400 block text-[10px] uppercase font-bold tracking-wider">Expense Item</span>
-                <span className="text-white font-bold block mt-0.5">{actionModal.expense.title}</span>
-                <span className="text-gray-400 text-[10px] block">Submitted by {actionModal.expense.employeeName}</span>
-              </div>
-              <div className="text-right">
-                <span className="text-gray-400 block text-[10px] uppercase font-bold tracking-wider">Amount</span>
-                <span className="text-[#00C8FF] font-extrabold text-sm block mt-0.5">₹{actionModal.expense.amount.toFixed(2)}</span>
-              </div>
-            </div>
-
-            {/* Reason Text Area Input */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-200 block">
-                {actionModal.actionType === 'Returned' ? 'Return Feedback Reason *' : 'Rejection Reason *'}
-              </label>
-              <textarea
+            <div className="space-y-1.5">
+              <Label htmlFor="action-reason">{isReturn ? 'Feedback for the employee' : 'Rejection reason'}</Label>
+              <Textarea
+                id="action-reason"
                 rows={3}
-                autoFocus
                 placeholder={
-                  actionModal.actionType === 'Returned'
-                    ? 'Write the feedback note for the employee (e.g. receipt image is blurry, please attach GST tax invoice)...'
-                    : 'Write the reason for rejection (e.g. expense violates policy limit, duplicate entry)...'
+                  isReturn
+                    ? 'e.g. Receipt image is blurry, please attach the GST tax invoice'
+                    : 'e.g. Expense exceeds the policy limit, duplicate entry'
                 }
                 value={actionModal.reason}
                 onChange={e => setActionModal(prev => ({ ...prev, reason: e.target.value }))}
-                className="w-full bg-[#090A0F] border border-white/[0.1] rounded-2xl p-3 text-xs text-white placeholder-gray-500 font-sans focus:border-[#00C8FF] focus:ring-1 focus:ring-[#00C8FF] outline-none transition"
               />
+            </div>
 
-              {/* Quick Suggestion Tags */}
-              <div className="space-y-1 pt-1">
-                <span className="text-[10px] font-semibold text-gray-400 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-[#00C8FF]" />
-                  Quick Reasons (Click to insert):
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {quickTags.map(tag => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setActionModal(prev => ({
+            <div className="space-y-1.5">
+              <span className="text-xs text-muted">Quick reasons</span>
+              <div className="flex flex-wrap gap-1.5">
+                {quickTags.map(tag => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      setActionModal(prev => ({
                         ...prev,
-                        reason: prev.reason ? `${prev.reason}. ${tag}` : tag
-                      }))}
-                      className="text-[10px] px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-gray-300 hover:text-white border border-white/[0.06] transition cursor-pointer"
-                    >
-                      + {tag}
-                    </button>
-                  ))}
-                </div>
+                        reason: prev.reason ? `${prev.reason}. ${tag}` : tag,
+                      }))
+                    }
+                    className="rounded-md border border-line bg-white px-2.5 py-1 text-xs text-ink hover:bg-slate-50 hover:border-slate-300 cursor-pointer"
+                  >
+                    + {tag}
+                  </button>
+                ))}
               </div>
             </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/[0.06]">
-              <button
-                type="button"
-                onClick={closeActionModal}
-                className="px-4 py-2 text-xs font-semibold text-gray-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] rounded-xl transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              
-              <button
-                type="button"
-                onClick={submitActionModal}
-                className={`px-5 py-2 text-xs font-bold text-white rounded-xl shadow-lg transition flex items-center gap-1.5 cursor-pointer ${
-                  actionModal.actionType === 'Returned'
-                    ? 'bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-700 hover:to-amber-600 shadow-amber-500/20'
-                    : 'bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-700 hover:to-rose-600 shadow-rose-500/20'
-                }`}
-              >
-                {actionModal.actionType === 'Returned' ? (
-                  <>
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Confirm & Return</span>
-                  </>
-                ) : (
-                  <>
-                    <X className="w-3.5 h-3.5" />
-                    <span>Confirm & Reject</span>
-                  </>
-                )}
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Full-screen receipt / PDF viewer */}
-      {viewerReceipt && (
-        <ReceiptViewer url={viewerReceipt.url} title={viewerReceipt.title} onClose={() => setViewerReceipt(null)} />
-      )}
+      {viewerReceipt && <ReceiptViewer url={viewerReceipt.url} title={viewerReceipt.title} onClose={() => setViewerReceipt(null)} />}
     </div>
   );
 };

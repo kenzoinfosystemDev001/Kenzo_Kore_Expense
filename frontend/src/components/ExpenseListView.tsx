@@ -1,30 +1,106 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useApp } from '../AppContext';
-import { Expense, ExpenseStatus, ExpenseCategory } from '../types';
+import { Expense, ExpenseStatus } from '../types';
 import { downloadFileAutomatically } from '../utils/downloadHelper';
 import { exportCsv, exportExcel, exportPdf, printExpenses, filterByDateRange } from '../utils/exportExpenses';
 import { ReceiptViewer } from './ReceiptViewer';
 import {
   Search,
-  Filter,
   Eye,
   FileDown,
   Download,
   Trash2,
-  AlertOctagon,
-  Calendar,
-  Layers,
+  AlertTriangle,
   Plus,
   FileText,
   FileSpreadsheet,
   Printer,
-  X,
-  Loader2
+  Receipt,
+  CheckCircle2,
+  Undo2,
+  XCircle,
+  FilterX,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import {
+  Badge,
+  Button,
+  Card,
+  DataTable,
+  EmptyState,
+  FormField,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  StatusBadge,
+  Textarea,
+  cn,
+  formatDate,
+  formatINR,
+  useConfirm,
+  useFeedback,
+  useToast,
+  type Column,
+} from './ui';
+
+const STATUS_OPTIONS: ExpenseStatus[] = [
+  'Draft',
+  'Submitted',
+  'Pending Manager',
+  'Pending Finance',
+  'Approved',
+  'Returned',
+  'Rejected',
+  'Reimbursed',
+  'Cancelled',
+];
+
+const BASE_CATEGORIES = [
+  'Travel',
+  'Meals',
+  'Accommodation',
+  'Fuel',
+  'Office Supplies',
+  'Software Subscription',
+  'Cloud Services',
+  'Internet',
+  'Other',
+];
+
+const EXPORT_PRESETS = [
+  ['this-month', 'This month'],
+  ['last-month', 'Last month'],
+  ['last-90', 'Last 90 days'],
+  ['this-year', 'This year'],
+  ['all', 'All dates'],
+] as const;
+
+const EXPORT_FORMATS = [
+  ['excel', 'Excel (.xlsx)', FileSpreadsheet],
+  ['pdf', 'PDF', FileText],
+  ['csv', 'CSV', FileDown],
+  ['print', 'Print', Printer],
+] as const;
+
+/** Small label/value row used in the detail panel */
+const DetailRow: React.FC<{ label: string; children: React.ReactNode; className?: string }> = ({ label, children, className }) => (
+  <div className={cn('flex items-start justify-between gap-4 py-2 text-sm', className)}>
+    <dt className="text-muted shrink-0">{label}</dt>
+    <dd className="text-ink font-medium text-right break-words min-w-0">{children || '—'}</dd>
+  </div>
+);
+
+const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <h4 className="text-xs font-semibold text-ink mb-2">{children}</h4>
+);
 
 export const ExpenseListView: React.FC = () => {
   const { expenses, currentUser, updateExpenseStatus, deleteExpense, setCurrentTab } = useApp();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const { prompt } = useFeedback();
+
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -40,38 +116,60 @@ export const ExpenseListView: React.FC = () => {
 
   const isEmployee = currentUser.role === 'Employee';
 
+  // Role scoping: employees only see their own expenses
+  const scoped = useMemo(
+    () => (isEmployee ? expenses.filter(exp => exp.employeeId === currentUser.id) : expenses),
+    [expenses, isEmployee, currentUser.id],
+  );
+
   // Filters logic
-  const filteredExpenses = expenses.filter(exp => {
-    // Role matching: Employees only see their own expenses
-    if (isEmployee && exp.employeeId !== currentUser.id) return false;
+  const filteredExpenses = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    return scoped.filter(exp => {
+      const searchMatch =
+        (exp.merchant || '').toLowerCase().includes(q) ||
+        (exp.title || '').toLowerCase().includes(q) ||
+        (exp.employeeName || '').toLowerCase().includes(q) ||
+        exp.id.toLowerCase().includes(q);
+      const statusMatch = selectedStatus === 'ALL' || exp.status === selectedStatus;
+      const catMatch = selectedCategory === 'ALL' || exp.category === selectedCategory;
+      return searchMatch && statusMatch && catMatch;
+    });
+  }, [scoped, searchTerm, selectedStatus, selectedCategory]);
 
-    // Search matching
-    const searchMatch =
-      exp.merchant.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      exp.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      exp.employeeName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      exp.id.toLowerCase().includes(searchTerm.toLowerCase());
+  // Base category list plus any category actually present in the data
+  const categoriesList = useMemo(
+    () => Array.from(new Set([...BASE_CATEGORIES, ...scoped.map(e => e.category).filter(Boolean)])),
+    [scoped],
+  );
 
-    // Status matching
-    const statusMatch = selectedStatus === 'ALL' || exp.status === selectedStatus;
+  const hasOtherFilters = !!searchTerm || selectedStatus !== 'ALL' || selectedCategory !== 'ALL';
+  const clearFilters = () => {
+    setSearchTerm('');
+    setSelectedStatus('ALL');
+    setSelectedCategory('ALL');
+  };
 
-    // Category matching
-    const catMatch = selectedCategory === 'ALL' || exp.category === selectedCategory;
+  // Stable close handlers (Modal re-runs its focus effect when onClose changes)
+  const closeDetail = useCallback(() => {
+    setActiveExpense(null);
+    setAdminComment('');
+  }, []);
+  const closeExport = useCallback(() => setExportOpen(false), []);
 
-    return searchMatch && statusMatch && catMatch;
-  });
-
-  const categoriesList: ExpenseCategory[] = [
-    'Travel', 'Meals', 'Accommodation', 'Fuel', 'Office Supplies',
-    'Software Subscription', 'Cloud Services', 'Internet', 'Other'
-  ];
-
-  const handleAction = (status: ExpenseStatus) => {
+  const handleAction = async (status: ExpenseStatus) => {
     if (!activeExpense) return;
     let commentToUse = adminComment;
 
     if ((status === 'Rejected' || status === 'Returned') && !adminComment.trim()) {
-      const reason = window.prompt(`Please enter the reason for ${status === 'Returned' ? 'returning' : 'rejecting'} this expense claim:`);
+      const reason = await prompt({
+        title: status === 'Returned' ? 'Return expense for changes' : 'Reject expense',
+        description: `Please enter the reason for ${status === 'Returned' ? 'returning' : 'rejecting'} this expense claim.`,
+        label: 'Reason',
+        placeholder: status === 'Returned' ? 'e.g. Please attach the GST invoice' : 'e.g. Duplicate claim',
+        confirmLabel: status === 'Returned' ? 'Return claim' : 'Reject claim',
+        tone: status === 'Rejected' ? 'danger' : 'primary',
+      });
       if (reason === null) return; // Cancelled
       commentToUse = reason.trim() || `${status} by Admin ${currentUser.name}`;
     }
@@ -82,33 +180,53 @@ export const ExpenseListView: React.FC = () => {
       confetti({
         particleCount: 100,
         spread: 70,
-        origin: { y: 0.6 }
+        origin: { y: 0.6 },
       });
     }
+    toast.success(`Expense ${status.toLowerCase()}`, activeExpense.title);
 
     // Refresh active modal status
-    setActiveExpense(prev => prev ? {
-      ...prev,
-      status: status,
-      history: [
-        ...prev.history,
-        {
-          id: `h_temp_${Date.now()}`,
-          status: status,
-          updatedBy: currentUser.name,
-          updatedAt: new Date().toISOString(),
-          comment: commentToUse
-        }
-      ]
-    } : null);
+    setActiveExpense(prev =>
+      prev
+        ? {
+            ...prev,
+            status: status,
+            history: [
+              ...prev.history,
+              {
+                id: `h_temp_${Date.now()}`,
+                status: status,
+                updatedBy: currentUser.name,
+                updatedAt: new Date().toISOString(),
+                comment: commentToUse,
+              },
+            ],
+          }
+        : null,
+    );
 
     setAdminComment('');
+  };
+
+  const handleDelete = async (exp: Expense) => {
+    const ok = await confirm({
+      title: 'Delete expense claim?',
+      description: `This permanently deletes "${exp.title}" from ${exp.employeeName} for ${formatINR(exp.amount)}. This cannot be undone.`,
+      confirmLabel: 'Delete expense',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await deleteExpense(exp.id);
+      toast.success('Expense deleted', exp.title);
+    } catch (err: any) {
+      toast.error('Could not delete expense', err?.message);
+    }
   };
 
   // Expenses that will be exported: current search/status/category filters + chosen date range
   const exportRangeInvalid = !!exportFrom && !!exportTo && exportFrom > exportTo;
   const expensesToExport = exportRangeInvalid ? [] : filterByDateRange(filteredExpenses, exportFrom, exportTo);
-  const hasOtherFilters = !!searchTerm || selectedStatus !== 'ALL' || selectedCategory !== 'ALL';
 
   const toYmd = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -144,561 +262,513 @@ export const ExpenseListView: React.FC = () => {
       else printExpenses(expensesToExport, meta);
     } catch (err) {
       console.error('Export failed:', err);
-      alert('Export failed. Please try again.');
+      toast.error('Export failed', 'Please try again.');
     } finally {
       setExportBusy(null);
     }
   };
 
-  return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* Page Title */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h2 className="text-2xl font-extrabold text-white">Expense Database</h2>
-          <p className="text-gray-400 text-xs mt-1">
-            {isEmployee ? 'Manage, track, and audit your personal claims.' : 'Manage company-wide audit trails and database records.'}
-          </p>
+  const exportTotal = expensesToExport.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const columns: Column<Expense>[] = [
+    {
+      key: 'title',
+      header: 'Expense',
+      sortValue: e => (e.title || '').toLowerCase(),
+      cell: e => (
+        <div className="min-w-0">
+          <div className="font-medium text-ink truncate max-w-[240px]">{e.title}</div>
+          <div className="text-xs text-muted truncate max-w-[240px]">{e.merchant}</div>
         </div>
-        <div className="flex gap-2">
-          {!isEmployee && (
-            <button
-              onClick={() => setCurrentTab('new-expense')}
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white rounded-xl shadow-md transition-all"
+      ),
+    },
+    {
+      key: 'date',
+      header: 'Date',
+      hideBelow: 'sm',
+      sortValue: e => (e.date || '').slice(0, 10),
+      cell: e => <span className="text-muted whitespace-nowrap">{formatDate(e.date)}</span>,
+    },
+    ...(!isEmployee
+      ? [
+          {
+            key: 'employee',
+            header: 'Employee',
+            hideBelow: 'md' as const,
+            sortValue: (e: Expense) => (e.employeeName || '').toLowerCase(),
+            cell: (e: Expense) => <span className="whitespace-nowrap">{e.employeeName}</span>,
+          },
+        ]
+      : []),
+    {
+      key: 'category',
+      header: 'Category',
+      hideBelow: 'xl',
+      sortValue: e => e.category || '',
+      cell: e => <span className="text-muted">{e.category}</span>,
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'right',
+      sortValue: e => Number(e.amount) || 0,
+      cell: e => <span className="font-medium tabular whitespace-nowrap">{formatINR(e.amount)}</span>,
+    },
+    {
+      key: 'compliance',
+      header: 'Compliance',
+      hideBelow: 'xl',
+      sortValue: e => e.policyViolations.length,
+      cell: e =>
+        e.policyViolations.length > 0 ? (
+          <Badge tone="warning">
+            <AlertTriangle className="w-3 h-3" />
+            {e.policyViolations.length} flag{e.policyViolations.length === 1 ? '' : 's'}
+          </Badge>
+        ) : (
+          <span className="text-xs text-muted">Compliant</span>
+        ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      sortValue: e => e.status,
+      cell: e => <StatusBadge status={e.status} />,
+    },
+    {
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right',
+      cell: e => (
+        <div className="flex items-center justify-end gap-1" onClick={ev => ev.stopPropagation()}>
+          <Button variant="ghost" size="icon-sm" onClick={() => setActiveExpense(e)} aria-label={`View ${e.title}`} title="View details">
+            <Eye />
+          </Button>
+          {(e.status === 'Draft' || !isEmployee) && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => handleDelete(e)}
+              aria-label={`Delete ${e.title}`}
+              title="Delete expense"
+              className="hover:text-danger hover:bg-danger-soft"
             >
-              <Plus className="w-4 h-4" />
-              Add Expense
-            </button>
+              <Trash2 />
+            </Button>
           )}
-          <button
-            onClick={() => setExportOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-gray-200 hover:text-white border border-white/[0.06] rounded-xl transition-all"
-          >
-            <FileDown className="w-4 h-4 text-brand-purple-400" />
-            Export / Print
-          </button>
         </div>
-      </div>
+      ),
+    },
+  ];
 
-      {/* Filters Toolbar */}
-      <div className="glass-panel p-4 rounded-2xl flex flex-col md:flex-row gap-4 items-center justify-between">
-        <div className="flex flex-1 items-center gap-3 bg-white/[0.02] border border-white/[0.06] rounded-xl px-3.5 py-2 w-full md:max-w-sm text-gray-400 focus-within:border-brand-purple-500/40 transition-colors">
-          <Search className="w-4 h-4 text-gray-500" />
-          <input
-            type="text"
-            placeholder="Search merchant, ID, employee..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="bg-transparent border-none text-xs w-full placeholder-gray-500 text-white font-sans focus:ring-0"
-          />
-        </div>
+  const ae = activeExpense;
+  const receiptIsPdf =
+    !!ae?.receiptUrl &&
+    (ae.receiptUrl.toLowerCase().includes('.pdf') ||
+      ae.receiptUrl.includes('application/pdf') ||
+      ae.title.toLowerCase().includes('pdf') ||
+      ae.businessPurpose.toLowerCase().includes('pdf'));
+  const receiptIsImage =
+    !!ae?.receiptUrl && (ae.receiptUrl.startsWith('blob:') || ae.receiptUrl.startsWith('http') || ae.receiptUrl.startsWith('data:'));
+  const canReview = !isEmployee && !!ae && ['Submitted', 'Pending Manager', 'Pending Finance'].includes(ae.status);
 
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-          {/* Status Filter */}
-          <div className="flex items-center gap-2 bg-white/[0.02] border border-white/[0.06] rounded-xl px-3 py-2 text-xs">
-            <Filter className="w-3.5 h-3.5 text-gray-400" />
-            <select
-              value={selectedStatus}
-              onChange={e => setSelectedStatus(e.target.value)}
-              className="bg-transparent border-none text-white focus:ring-0 text-xs cursor-pointer font-sans"
-            >
-              <option value="ALL" className="bg-[#090A0F]">All Statuses</option>
-              <option value="Draft" className="bg-[#090A0F]">Draft</option>
-              <option value="Submitted" className="bg-[#090A0F]">Submitted</option>
-              <option value="Pending Manager" className="bg-[#090A0F]">Pending Manager</option>
-              <option value="Pending Finance" className="bg-[#090A0F]">Pending Finance</option>
-              <option value="Approved" className="bg-[#090A0F]">Approved</option>
-              <option value="Returned" className="bg-[#090A0F]">Returned</option>
-              <option value="Reimbursed" className="bg-[#090A0F]">Reimbursed</option>
-            </select>
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={isEmployee ? 'My expenses' : 'All expenses'}
+        description={isEmployee ? 'Track the status of your claims and review their history.' : 'Every claim across the company, with audit history and receipts.'}
+        actions={
+          <>
+            <Button variant="secondary" icon={<FileDown />} onClick={() => setExportOpen(true)}>
+              Export / Print
+            </Button>
+            <Button icon={<Plus />} onClick={() => setCurrentTab('new-expense')}>
+              {isEmployee ? 'New expense' : 'Add expense'}
+            </Button>
+          </>
+        }
+      />
+
+      <Card className="overflow-hidden">
+        {/* Filters toolbar */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-line p-4">
+          <div className="w-full sm:w-auto sm:flex-1 sm:min-w-[220px] lg:max-w-sm">
+            <Input
+              type="search"
+              leadingIcon={<Search />}
+              placeholder="Search title, merchant, employee or ID"
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              aria-label="Search expenses"
+            />
           </div>
-
-          {/* Category Filter */}
-          <div className="flex items-center gap-2 bg-white/[0.02] border border-white/[0.06] rounded-xl px-3 py-2 text-xs">
-            <Layers className="w-3.5 h-3.5 text-gray-400" />
-            <select
-              value={selectedCategory}
-              onChange={e => setSelectedCategory(e.target.value)}
-              className="bg-transparent border-none text-white focus:ring-0 text-xs cursor-pointer font-sans"
-            >
-              <option value="ALL" className="bg-[#090A0F]">All Categories</option>
-              {categoriesList.map(cat => (
-                <option key={cat} value={cat} className="bg-[#090A0F]">
-                  {cat}
-                </option>
-              ))}
-            </select>
+          <div className="flex w-full sm:w-auto flex-wrap items-center gap-2 lg:ml-auto">
+            <div className="w-full sm:w-44">
+              <Select value={selectedStatus} onChange={e => setSelectedStatus(e.target.value)} aria-label="Filter by status">
+                <option value="ALL">All statuses</option>
+                {STATUS_OPTIONS.map(s => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="w-full sm:w-48">
+              <Select value={selectedCategory} onChange={e => setSelectedCategory(e.target.value)} aria-label="Filter by category">
+                <option value="ALL">All categories</option>
+                {categoriesList.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            {hasOtherFilters && (
+              <Button variant="ghost" size="sm" icon={<FilterX />} onClick={clearFilters}>
+                Clear
+              </Button>
+            )}
           </div>
         </div>
-      </div>
 
-      {/* Main Grid Table */}
-      <div className="glass-panel rounded-2xl overflow-hidden border border-white/[0.05]">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-white/[0.06] bg-white/[0.02] text-gray-400 font-semibold uppercase tracking-wider">
-                <th className="p-4">Merchant & ID</th>
-                <th className="p-4">Date</th>
-                <th className="p-4">Category</th>
-                {!isEmployee && <th className="p-4">Employee</th>}
-                <th className="p-4">Amount</th>
-                <th className="p-4">Compliance Flags</th>
-                <th className="p-4">Status</th>
-                <th className="p-4 text-center">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.04]">
-              {filteredExpenses.length > 0 ? (
-                filteredExpenses.map(exp => (
-                  <tr key={exp.id} className="hover:bg-white/[0.02] transition-colors duration-150">
-                    <td className="p-4">
-                      <div className="flex flex-col">
-                        <div className="font-semibold text-white">{exp.title}</div>
-                        <div className="text-[10px] text-gray-500 font-sans mt-0.5 max-w-[200px] truncate">{exp.merchant}</div>
-                      </div>
-                    </td>
-                    <td className="p-4 text-gray-300 font-sans">{exp.date}</td>
-                    <td className="p-4 text-gray-300">{exp.category}</td>
-                    {!isEmployee && (
-                      <td className="p-4 font-semibold text-gray-200">
-                        {exp.employeeName}
-                      </td>
-                    )}
-                    <td className="p-4 text-right font-bold text-white">
-                      ₹{exp.amount.toFixed(2)}
-                    </td>
-                    <td className="p-4">
-                      {exp.policyViolations.length > 0 ? (
-                        <div className="flex items-center gap-1 text-amber-500 font-sans font-medium text-[10px] bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full w-fit">
-                          <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-                          <span>Violated ({exp.policyViolations.length})</span>
+        <div className="flex items-center justify-between px-4 py-2 text-xs text-muted border-b border-line bg-slate-50/50">
+          <span>
+            {filteredExpenses.length} of {scoped.length} expense{scoped.length === 1 ? '' : 's'}
+          </span>
+          <span className="tabular">
+            Total <span className="font-medium text-ink">{formatINR(filteredExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0))}</span>
+          </span>
+        </div>
+
+        <DataTable
+          columns={columns}
+          rows={filteredExpenses}
+          rowKey={e => e.id}
+          pageSize={10}
+          initialSort={{ key: 'date', direction: 'desc' }}
+          onRowClick={e => setActiveExpense(e)}
+          caption="Expenses"
+          empty={
+            scoped.length === 0 ? (
+              <EmptyState
+                icon={<Receipt />}
+                title="No expenses yet"
+                description={isEmployee ? 'Submit your first expense claim to start tracking it here.' : 'Claims submitted by employees will appear here.'}
+                action={
+                  <Button icon={<Plus />} onClick={() => setCurrentTab('new-expense')}>
+                    New expense
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                icon={<Search />}
+                title="No matching expenses"
+                description="Try a different search term or clear the filters."
+                action={
+                  <Button variant="secondary" icon={<FilterX />} onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            )
+          }
+        />
+      </Card>
+
+      {/* Expense detail */}
+      <Modal
+        open={!!ae}
+        onClose={closeDetail}
+        size="xl"
+        eyebrow={ae ? `Expense ${ae.referenceNumber || ae.id}` : undefined}
+        title={ae?.title}
+        footer={
+          canReview ? (
+            <>
+              <Button variant="secondary" icon={<Undo2 />} onClick={() => handleAction('Returned')}>
+                Return for changes
+              </Button>
+              <Button variant="danger" icon={<XCircle />} onClick={() => handleAction('Rejected')}>
+                Reject
+              </Button>
+              <Button icon={<CheckCircle2 />} onClick={() => handleAction('Approved')}>
+                Approve claim
+              </Button>
+            </>
+          ) : (
+            <Button variant="secondary" onClick={closeDetail}>
+              Close
+            </Button>
+          )
+        }
+      >
+        {ae && (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            {/* Left: details, violations, timeline */}
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-slate-50/60 px-4 py-3">
+                <div>
+                  <div className="text-xs text-muted">Claim amount</div>
+                  <div className="text-xl font-semibold text-ink tabular">{formatINR(ae.amount)}</div>
+                </div>
+                <StatusBadge status={ae.status} />
+              </div>
+
+              <div>
+                <SectionTitle>Details</SectionTitle>
+                <dl className="divide-y divide-line rounded-card border border-line px-4">
+                  <DetailRow label="Employee">{ae.employeeName}</DetailRow>
+                  <DetailRow label="Date">{formatDate(ae.date)}</DetailRow>
+                  <DetailRow label="Merchant">{ae.merchant}</DetailRow>
+                  <DetailRow label="Location">{ae.location}</DetailRow>
+                  <DetailRow label="Category">{ae.category}</DetailRow>
+                  {ae.departmentName && <DetailRow label="Department">{ae.departmentName}</DetailRow>}
+                  <DetailRow label="Description">{ae.businessPurpose}</DetailRow>
+                  <DetailRow label="Payment mode">{ae.paymentMethod}</DetailRow>
+                  <DetailRow label="Tax amount">
+                    <span className="tabular">{formatINR(ae.taxAmount)}</span>
+                  </DetailRow>
+                  {ae.gstNumber && (
+                    <DetailRow label="GST number">
+                      <span className="font-mono text-xs">{ae.gstNumber}</span>
+                    </DetailRow>
+                  )}
+                  {ae.billable && <DetailRow label="Billable">Yes</DetailRow>}
+                </dl>
+              </div>
+
+              {ae.items && ae.items.length > 0 && (
+                <div>
+                  <SectionTitle>Line items</SectionTitle>
+                  <div className="overflow-hidden rounded-card border border-line">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50/80 text-2xs uppercase tracking-wide text-muted">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-semibold">Description</th>
+                          <th className="px-3 py-2 text-left font-semibold hidden sm:table-cell">Category</th>
+                          <th className="px-3 py-2 text-right font-semibold">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {ae.items.map(it => (
+                          <tr key={it.id}>
+                            <td className="px-3 py-2 text-ink">{it.description}</td>
+                            <td className="px-3 py-2 text-muted hidden sm:table-cell">{it.category}</td>
+                            <td className="px-3 py-2 text-right tabular">{formatINR(it.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {ae.policyViolations.length > 0 && (
+                <div className="rounded-card border border-warning-border bg-warning-soft p-4">
+                  <div className="flex items-center gap-2 text-sm font-medium text-warning-strong">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    Policy violations & risk flags
+                  </div>
+                  <ul className="mt-2 list-disc space-y-1 pl-6 text-[13px] text-warning-strong">
+                    {ae.policyViolations.map((v, i) => (
+                      <li key={i}>{v}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div>
+                <SectionTitle>Activity</SectionTitle>
+                {ae.history.length === 0 ? (
+                  <p className="text-sm text-muted">No activity recorded yet.</p>
+                ) : (
+                  <ol className="relative ml-1.5 space-y-4 border-l border-line pl-5">
+                    {ae.history.map((item, i) => (
+                      <li key={item.id} className="relative">
+                        <span
+                          className={cn(
+                            'absolute -left-[26px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-white',
+                            i === ae.history.length - 1 ? 'bg-teal-600' : 'bg-slate-300',
+                          )}
+                          aria-hidden
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <StatusBadge status={item.status} />
+                          <span className="text-xs text-muted">{new Date(item.updatedAt).toLocaleDateString()}</span>
                         </div>
-                      ) : (
-                        <span className="text-gray-500 font-sans text-[10px]">Compliant</span>
-                      )}
-                    </td>
-                    <td className="p-4">
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border ${
-                          exp.status === 'Reimbursed'
-                            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                            : exp.status === 'Approved'
-                            ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-400'
-                            : exp.status === 'Returned'
-                            ? 'bg-amber-500/10 border-amber-500/20 text-amber-400'
-                            : exp.status === 'Draft'
-                            ? 'bg-zinc-800 border-zinc-700 text-gray-300'
-                            : 'bg-zinc-500/10 border-zinc-500/20 text-gray-400'
-                        }`}
-                      >
-                        {exp.status}
-                      </span>
-                    </td>
-                    <td className="p-4 text-center">
-                      <div className="flex items-center justify-center gap-2">
+                        <p className="mt-1 text-xs text-muted">by {item.updatedBy}</p>
+                        {item.comment && <p className="mt-1 text-sm text-ink">“{item.comment}”</p>}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </div>
+
+            {/* Right: receipt + review */}
+            <div className="space-y-6">
+              <div>
+                <SectionTitle>Receipt / bill</SectionTitle>
+                {ae.receiptUrl ? (
+                  receiptIsPdf ? (
+                    <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-card border border-line bg-slate-50/60 p-6 text-center">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-danger-soft text-danger">
+                        <FileText className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium text-ink">PDF bill document</p>
+                        <p className="text-xs text-muted mt-0.5">Uploaded by the employee</p>
+                      </div>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button size="sm" icon={<Eye />} onClick={() => setViewerReceipt({ url: ae.receiptUrl!, title: ae.title })}>
+                          View PDF
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<Download />}
+                          onClick={() => downloadFileAutomatically(ae.receiptUrl!, `${ae.title.replace(/\s+/g, '_')}_Bill`)}
+                        >
+                          Download PDF
+                        </Button>
+                      </div>
+                    </div>
+                  ) : receiptIsImage ? (
+                    <div className="space-y-2">
+                      <div className="group relative">
+                        <img
+                          src={ae.receiptUrl}
+                          onClick={() => setViewerReceipt({ url: ae.receiptUrl!, title: ae.title })}
+                          className="h-64 w-full cursor-zoom-in rounded-card border border-line bg-slate-50 object-contain"
+                          alt="Receipt preview"
+                          title="Click to enlarge"
+                        />
                         <button
-                          onClick={() => setActiveExpense(exp)}
-                          className="p-2 rounded-xl bg-white/[0.04] hover:bg-brand-purple-500/10 text-gray-300 hover:text-brand-purple-400 transition-colors"
+                          type="button"
+                          onClick={() => setViewerReceipt({ url: ae.receiptUrl!, title: ae.title })}
+                          className="absolute right-2 top-2 rounded-md border border-line bg-white/95 p-2 text-ink shadow-card transition-colors hover:bg-white hover:text-teal-700 cursor-pointer"
+                          title="View full size"
+                          aria-label="View receipt full size"
                         >
                           <Eye className="w-4 h-4" />
                         </button>
-                        {(exp.status === 'Draft' || !isEmployee) && (
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Are you sure you want to delete this expense claim from ${exp.employeeName} for ₹${exp.amount}?`)) {
-                                deleteExpense(exp.id);
-                              }
-                            }}
-                            className="p-2 rounded-xl bg-white/[0.04] hover:bg-rose-500/10 text-gray-300 hover:text-rose-400 transition-colors"
-                            title="Delete expense"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
                       </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={isEmployee ? 7 : 8} className="p-8 text-center text-gray-500 font-sans text-xs">
-                    No matching expenses found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Dynamic Detailed Modal */}
-      {activeExpense && (
-        <div className="fixed inset-0 z-50 bg-[#030304]/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="glass-panel w-full max-w-4xl rounded-3xl overflow-hidden shadow-2xl border border-white/[0.08] max-h-[90vh] flex flex-col">
-            {/* Modal Header */}
-            <div className="p-6 border-b border-white/[0.06] flex items-center justify-between">
-              <div>
-                <span className="text-[10px] text-brand-orange-400 font-bold uppercase tracking-wider">
-                  Expense Details — {activeExpense.id}
-                </span>
-                <h3 className="text-xl font-bold text-white mt-1">{activeExpense.title}</h3>
-              </div>
-              <button
-                onClick={() => {
-                  setActiveExpense(null);
-                  setAdminComment('');
-                }}
-                className="text-gray-400 hover:text-white p-2 hover:bg-white/[0.04] rounded-lg transition-colors font-bold text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Left Column: Form Info */}
-              <div className="space-y-6">
-                <div>
-                  <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Purpose & Summary</h4>
-                  <div className="mt-2 space-y-3 bg-white/[0.01] border border-white/[0.04] rounded-2xl p-4 text-xs font-sans">
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Employee</span>
-                      <span className="font-semibold text-white">{activeExpense.employeeName}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Location</span>
-                      <span className="font-semibold text-white">{activeExpense.location}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Type</span>
-                      <span className="font-semibold text-white">{activeExpense.category}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Topic</span>
-                      <span className="font-semibold text-white max-w-[200px] truncate text-right">{activeExpense.title}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Description of Expense</span>
-                      <span className="font-semibold text-white max-w-[200px] text-right break-words">{activeExpense.businessPurpose}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Payment Mode</span>
-                      <span className="font-semibold text-white">{activeExpense.paymentMethod}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Tax Amount</span>
-                      <span className="font-semibold text-white">₹{activeExpense.taxAmount.toFixed(2)}</span>
-                    </div>
-                    {activeExpense.gstNumber && (
-                      <div className="flex justify-between">
-                        <span className="text-gray-500">GST Number</span>
-                        <span className="font-semibold text-brand-purple-300 font-mono">{activeExpense.gstNumber}</span>
+                      <div className="flex gap-2">
+                        <Button className="flex-1" size="sm" icon={<Eye />} onClick={() => setViewerReceipt({ url: ae.receiptUrl!, title: ae.title })}>
+                          View Full Size
+                        </Button>
+                        <Button
+                          className="flex-1"
+                          size="sm"
+                          variant="secondary"
+                          icon={<Download />}
+                          onClick={() => downloadFileAutomatically(ae.receiptUrl!, `${ae.title.replace(/\s+/g, '_')}_Receipt`)}
+                        >
+                          Download
+                        </Button>
                       </div>
-                    )}
-                    <div className="flex justify-between border-t border-white/[0.04] pt-2 mt-2 text-sm">
-                      <span className="text-gray-400 font-medium">Claim Amount</span>
-                      <span className="font-extrabold text-white">₹{activeExpense.amount.toFixed(2)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compliance Violations Block */}
-                {activeExpense.policyViolations.length > 0 && (
-                  <div className="p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl space-y-2">
-                    <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
-                      <AlertOctagon className="w-4 h-4 shrink-0" />
-                      <span>Policy Violations & Fraud Risk</span>
-                    </div>
-                    <ul className="list-disc pl-4 text-[10px] text-gray-300 font-sans space-y-1">
-                      {activeExpense.policyViolations.map((v, i) => (
-                        <li key={i}>{v}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {/* Workflow Log Timeline */}
-                <div>
-                  <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-3">Workflow Audit Timeline</h4>
-                  <div className="space-y-4 relative pl-4 border-l border-white/[0.05] ml-2 text-xs">
-                    {activeExpense.history.map(item => (
-                      <div key={item.id} className="relative group">
-                        <span className="absolute -left-[20px] top-1 w-2.5 h-2.5 rounded-full bg-brand-purple-500 ring-4 ring-[#090A0F] group-last:bg-brand-orange-500" />
-                        <div className="flex justify-between text-gray-400 font-sans text-[10px]">
-                          <span>{item.updatedBy}</span>
-                          <span>{new Date(item.updatedAt).toLocaleDateString()}</span>
-                        </div>
-                        <p className="font-semibold text-white mt-0.5">{item.status}</p>
-                        {item.comment && (
-                          <p className="text-gray-500 italic mt-0.5 text-[10px] font-sans">"{item.comment}"</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Column: Receipt Image Preview / OCR & Actions */}
-              <div className="space-y-6">
-                <div>
-                  <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-2">Receipt / Bill Attachment</h4>
-                  {activeExpense.receiptUrl ? (
-                    <div className="space-y-3">
-                      {activeExpense.receiptUrl.toLowerCase().includes('.pdf') || activeExpense.receiptUrl.includes('application/pdf') || activeExpense.title.toLowerCase().includes('pdf') || activeExpense.businessPurpose.toLowerCase().includes('pdf') ? (
-                        /* Render PDF viewer & download link */
-                        <div className="border border-white/[0.08] rounded-2xl p-6 bg-white/[0.02] flex flex-col items-center justify-center h-64 text-center space-y-3">
-                          <div className="w-14 h-14 rounded-2xl bg-brand-purple-500/10 border border-brand-purple-500/20 flex items-center justify-center">
-                            <FileText className="w-7 h-7 text-brand-purple-400" />
-                          </div>
-                          <div>
-                            <span className="text-white font-bold text-xs block">PDF Bill Document</span>
-                            <span className="text-gray-400 text-[10px] font-sans mt-0.5 block">Official PDF receipt uploaded by employee</span>
-                          </div>
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
-                              className="px-3.5 py-2 bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white font-bold text-xs rounded-xl transition shadow-lg flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>View PDF</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Bill`)}
-                              className="px-3.5 py-2 bg-[#00A3FF]/10 border border-[#00C8FF]/30 hover:bg-[#00A3FF]/20 text-[#00C8FF] font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download PDF</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : activeExpense.receiptUrl.startsWith('blob:') || activeExpense.receiptUrl.startsWith('http') || activeExpense.receiptUrl.startsWith('data:') ? (
-                        /* Render direct live image uploads with download button */
-                        <div className="space-y-2">
-                          <div className="relative group">
-                            <img
-                              src={activeExpense.receiptUrl}
-                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
-                              className="w-full h-56 object-contain rounded-2xl border border-white/[0.08] bg-black/25 cursor-zoom-in"
-                              alt="Receipt Preview Image"
-                              title="Click to enlarge"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
-                              className="absolute top-2 right-2 p-2 rounded-xl bg-black/70 hover:bg-[#00A3FF] border border-white/15 text-white shadow-lg transition cursor-pointer"
-                              title="View full size"
-                              aria-label="View receipt full size"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </button>
-                          </div>
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setViewerReceipt({ url: activeExpense.receiptUrl!, title: activeExpense.title })}
-                              className="flex-1 py-2 bg-gradient-to-r from-brand-purple-600 to-brand-orange-500 hover:from-brand-purple-700 hover:to-brand-orange-600 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>View Full Size</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Receipt`)}
-                              className="flex-1 py-2 bg-[#00A3FF]/10 border border-[#00C8FF]/30 hover:bg-[#00A3FF]/20 text-[#00C8FF] font-bold text-xs rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        /* Render default presets with download button */
-                        <div className="border border-white/[0.06] rounded-2xl overflow-hidden bg-black/40 h-64 flex flex-col items-center justify-center p-6 text-center text-xs">
-                          <div className="w-16 h-16 rounded-2xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center mb-3">
-                            <FileDown className="w-8 h-8 text-brand-purple-400" />
-                          </div>
-                          <span className="text-white font-bold truncate max-w-[200px] block">{activeExpense.receiptUrl}</span>
-                          <span className="text-gray-500 mt-1 font-sans">Simulated OCR scanning confirmed. File secured in S3 storage vault.</span>
-                          <button
-                            type="button"
-                            onClick={() => downloadFileAutomatically(activeExpense.receiptUrl!, `${activeExpense.title.replace(/\s+/g, '_')}_Document`)}
-                            className="mt-4 text-xs font-semibold text-[#00C8FF] hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Download Original Document (PDF / Image)</span>
-                          </button>
-                        </div>
-                      )}
                     </div>
                   ) : (
-                    <div className="border border-white/[0.06] border-dashed rounded-2xl h-64 flex flex-col items-center justify-center p-6 text-center text-xs text-gray-500">
-                      <span>No receipts uploaded for this draft.</span>
+                    <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-card border border-line bg-slate-50/60 p-6 text-center">
+                      <FileDown className="w-6 h-6 text-muted" />
+                      <span className="max-w-[240px] truncate text-sm font-medium text-ink">{ae.receiptUrl}</span>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        icon={<Download />}
+                        onClick={() => downloadFileAutomatically(ae.receiptUrl!, `${ae.title.replace(/\s+/g, '_')}_Document`)}
+                      >
+                        Download original document
+                      </Button>
                     </div>
-                  )}
-                </div>
+                  )
+                ) : (
+                  <EmptyState compact icon={<Receipt />} title="No receipt attached" className="rounded-card border border-dashed border-line" />
+                )}
+              </div>
 
-                {/* Manager / Admin Audit Actions Panel */}
-                {!isEmployee && (activeExpense.status === 'Submitted' || activeExpense.status === 'Pending Manager' || activeExpense.status === 'Pending Finance') && (
-                  <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl space-y-4">
-                    <h4 className="text-xs font-bold text-white">Auditor Controls</h4>
-                    <textarea
-                      placeholder="Add an internal comment or rejection reason..."
+              {canReview && (
+                <FormField label="Reviewer comment" hint="Optional for approval. Required when returning or rejecting — you'll be asked if it's empty.">
+                  {id => (
+                    <Textarea
+                      id={id}
+                      placeholder="Add an internal comment or rejection reason…"
                       value={adminComment}
                       onChange={e => setAdminComment(e.target.value)}
-                      rows={2}
-                      className="w-full bg-[#090A0F] border border-white/[0.06] rounded-xl p-2.5 text-xs text-white placeholder-gray-500 font-sans focus:border-brand-purple-500/50"
+                      rows={3}
                     />
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => handleAction('Approved')}
-                        className="flex-1 bg-brand-purple-600 hover:bg-brand-purple-700 text-white font-bold py-2 rounded-xl text-xs transition"
-                      >
-                        Approve Claim
-                      </button>
-                      <button
-                        onClick={() => handleAction('Returned')}
-                        className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 font-bold px-4 py-2 rounded-xl text-xs transition border border-amber-500/20"
-                      >
-                        Return to Draft
-                      </button>
-                      <button
-                        onClick={() => handleAction('Rejected')}
-                        className="bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-bold px-4 py-2 rounded-xl text-xs transition border border-rose-500/25"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </FormField>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* Export / Print Panel */}
-      {exportOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-[#030304]/80 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={e => e.target === e.currentTarget && !exportBusy && setExportOpen(false)}
-        >
-          <div className="glass-panel w-full max-w-lg rounded-3xl border border-white/[0.08] shadow-2xl">
-            <div className="p-5 border-b border-white/[0.06] flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-white">Export / Print Expenses</h3>
-                <p className="text-[11px] text-gray-400 mt-0.5">Choose the date range, then a format.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExportOpen(false)}
-                className="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-white/[0.04] cursor-pointer"
-                aria-label="Close export panel"
+      {/* Export / Print */}
+      <Modal
+        open={exportOpen}
+        onClose={closeExport}
+        dismissible={!exportBusy}
+        title="Export / Print expenses"
+        description="Choose a date range, then a format."
+      >
+        <div className="space-y-5">
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="From">
+                {id => <Input id={id} type="date" value={exportFrom} max={exportTo || undefined} onChange={e => setExportFrom(e.target.value)} invalid={exportRangeInvalid} />}
+              </FormField>
+              <FormField label="To">
+                {id => <Input id={id} type="date" value={exportTo} min={exportFrom || undefined} onChange={e => setExportTo(e.target.value)} invalid={exportRangeInvalid} />}
+              </FormField>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {EXPORT_PRESETS.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => applyPreset(key)}
+                  className="rounded-md border border-line bg-white px-2.5 py-1 text-xs text-ink hover:bg-slate-50 hover:border-slate-300 cursor-pointer"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {exportRangeInvalid && (
+              <p className="text-xs text-danger" role="alert">
+                "From" date must be on or before the "To" date.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-card border border-line bg-slate-50/60 px-4 py-3 text-sm text-muted">
+            <span className="font-semibold text-ink tabular">{expensesToExport.length}</span> expense
+            {expensesToExport.length === 1 ? '' : 's'} selected, total <span className="font-semibold text-ink tabular">{formatINR(exportTotal)}</span>
+            {hasOtherFilters && <span className="mt-1 block text-xs">The search, status and category filters on the page are also applied.</span>}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            {EXPORT_FORMATS.map(([fmt, label, Icon]) => (
+              <Button
+                key={fmt}
+                variant="secondary"
+                size="lg"
+                loading={exportBusy === fmt}
+                icon={<Icon />}
+                disabled={expensesToExport.length === 0 || (!!exportBusy && exportBusy !== fmt)}
+                onClick={() => runExport(fmt)}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-5 text-xs">
-              {/* Date range */}
-              <div className="space-y-2">
-                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5" /> Date range
-                </span>
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-gray-400">From</span>
-                    <input
-                      type="date"
-                      value={exportFrom}
-                      max={exportTo || undefined}
-                      onChange={e => setExportFrom(e.target.value)}
-                      className="w-full bg-[#090A0F] border border-white/[0.08] rounded-xl px-3 py-2 text-white [color-scheme:dark]"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-gray-400">To</span>
-                    <input
-                      type="date"
-                      value={exportTo}
-                      min={exportFrom || undefined}
-                      onChange={e => setExportTo(e.target.value)}
-                      className="w-full bg-[#090A0F] border border-white/[0.08] rounded-xl px-3 py-2 text-white [color-scheme:dark]"
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {([
-                    ['this-month', 'This month'],
-                    ['last-month', 'Last month'],
-                    ['last-90', 'Last 90 days'],
-                    ['this-year', 'This year'],
-                    ['all', 'All dates'],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => applyPreset(key)}
-                      className="px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.06] text-gray-300 text-[10px] cursor-pointer"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {exportRangeInvalid && (
-                  <p className="text-rose-400 text-[11px]">"From" date must be on or before the "To" date.</p>
-                )}
-              </div>
-
-              {/* Summary */}
-              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] text-gray-300">
-                <span className="font-bold text-white">{expensesToExport.length}</span> expense
-                {expensesToExport.length === 1 ? '' : 's'} selected, total{' '}
-                <span className="font-bold text-white">
-                  ₹{expensesToExport.reduce((s, e) => s + (Number(e.amount) || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-                {hasOtherFilters && (
-                  <span className="block text-[10px] text-gray-500 mt-1">
-                    The search, status and category filters on the page are also applied.
-                  </span>
-                )}
-              </div>
-
-              {/* Formats */}
-              <div className="grid grid-cols-2 gap-2.5">
-                {([
-                  ['excel', 'Excel (.xlsx)', FileSpreadsheet, 'text-emerald-400'],
-                  ['pdf', 'PDF', FileText, 'text-rose-400'],
-                  ['csv', 'CSV', FileDown, 'text-sky-400'],
-                  ['print', 'Print', Printer, 'text-amber-400'],
-                ] as const).map(([fmt, label, Icon, color]) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    disabled={expensesToExport.length === 0 || !!exportBusy}
-                    onClick={() => runExport(fmt)}
-                    className="flex items-center justify-center gap-2 py-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-white font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    {exportBusy === fmt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className={`w-4 h-4 ${color}`} />}
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+                {label}
+              </Button>
+            ))}
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Full-screen receipt / PDF viewer */}
-      {viewerReceipt && (
-        <ReceiptViewer
-          url={viewerReceipt.url}
-          title={viewerReceipt.title}
-          onClose={() => setViewerReceipt(null)}
-        />
-      )}
+      {viewerReceipt && <ReceiptViewer url={viewerReceipt.url} title={viewerReceipt.title} onClose={() => setViewerReceipt(null)} />}
     </div>
   );
 };
