@@ -10,9 +10,12 @@ import {
   UseGuards,
   ForbiddenException,
   NotFoundException,
+  BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { SAFE_EMPLOYEE_FIELDS } from '../../common/safe-user';
+import { validateExpenseInput } from '../../common/expense-validation';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('api/v1/expenses')
@@ -70,42 +73,44 @@ export class ExpensesController {
 
   @Post()
   async createExpense(@Body() body: any, @Req() req: any) {
-    const status = body.isDraft ? 'DRAFT' : 'SUBMITTED';
     const user = req.user;
+    const input = validateExpenseInput(body, false);
+    const status = body.isDraft ? 'DRAFT' : 'SUBMITTED';
 
-    const parsedAmount = isNaN(parseFloat(body.amount)) ? 0.0 : parseFloat(body.amount);
-    const parsedTax = isNaN(parseFloat(body.taxAmount)) ? 0.0 : parseFloat(body.taxAmount);
+    // Department / cost centre come from the signed-in user, falling back to the first configured ones
+    const departmentId = user.departmentId || (await this.prisma.department.findFirst({ select: { id: true } }))?.id;
+    const costCenterId = user.costCenterId || (await this.prisma.costCenter.findFirst({ select: { id: true } }))?.id;
+    if (!departmentId || !costCenterId) {
+      throw new BadRequestException('Your account has no department or cost centre. Ask an administrator to set one up.');
+    }
+
     const referenceNumber =
-      body.referenceNumber && body.referenceNumber.trim() !== ''
-        ? body.referenceNumber.trim()
-        : `EXP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      input.referenceNumber || `EXP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
     const newExpense = await this.prisma.expense.create({
       data: {
-        title: body.title,
+        title: input.title!,
         employeeId: user.id,
-        departmentId: user.departmentId || body.departmentId || 'dept_eng',
-        costCenterId: user.costCenterId || body.costCenterId || 'cc_dev',
-        category: body.category,
-        amount: parsedAmount,
-        currency: body.currency || 'USD',
-        date: body.date ? new Date(body.date) : new Date(),
-        paymentMethod: (body.paymentMethod as any) || 'UPI',
+        departmentId,
+        costCenterId,
+        category: input.category!,
+        amount: input.amount!,
+        currency: input.currency || 'INR',
+        date: input.date || new Date(),
+        paymentMethod: (input.paymentMethod as any) || 'UPI',
         status: status as any,
-        merchant: body.merchant || 'General Merchant',
-        businessPurpose: body.businessPurpose || '',
-        billable: body.billable || false,
-        location: body.location || '',
-        receiptUrl: body.receiptUrl || '',
-        taxAmount: parsedTax,
+        merchant: input.merchant || 'General Merchant',
+        businessPurpose: input.businessPurpose || '',
+        billable: input.billable || false,
+        location: input.location || '',
+        receiptUrl: input.receiptUrl || '',
+        taxAmount: input.taxAmount || 0,
         referenceNumber,
         items: {
-          create: body.items?.map((item: any) => ({
-            description: item.description || '',
-            amount: isNaN(parseFloat(item.amount)) ? 0.0 : parseFloat(item.amount),
-            taxAmount: isNaN(parseFloat(item.taxAmount)) ? 0.0 : parseFloat(item.taxAmount),
-            category: item.category || body.category,
-          })) || [],
+          create: (input.items || []).map((item) => ({
+            ...item,
+            category: item.category || input.category!,
+          })),
         },
       },
       include: {
@@ -150,49 +155,56 @@ export class ExpensesController {
       }
     }
 
-    const parsedAmount = isNaN(parseFloat(body.amount)) ? expense.amount : parseFloat(body.amount);
-    const parsedTax = isNaN(parseFloat(body.taxAmount)) ? expense.taxAmount : parseFloat(body.taxAmount);
+    const input = validateExpenseInput(body, true);
+    const amount = input.amount ?? expense.amount;
+    const taxAmount = input.taxAmount ?? expense.taxAmount;
+    if (taxAmount > amount) {
+      throw new BadRequestException('Tax amount cannot exceed the claim amount.');
+    }
 
-    // Replace line items (only when the client sends them) and update the claim in one transaction
-    const replaceItems = Array.isArray(body.items);
-    const results = await this.prisma.$transaction([
-      ...(replaceItems ? [this.prisma.expenseItem.deleteMany({ where: { expenseId: id } })] : []),
-      this.prisma.expense.update({
-        where: { id },
+    // Replace line items (only when the client sends them) and update the claim in one transaction.
+    // The status condition makes the write fail if the claim changed state in the meantime.
+    const replaceItems = Array.isArray(input.items);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const res = await tx.expense.updateMany({
+        where: { id, status: expense.status },
         data: {
-          title: body.title || expense.title,
-          category: body.category || expense.category,
-          amount: parsedAmount,
-          date: body.date ? new Date(body.date) : expense.date,
-          paymentMethod: body.paymentMethod || expense.paymentMethod,
-          merchant: body.merchant || expense.merchant,
-          businessPurpose: body.businessPurpose !== undefined ? body.businessPurpose : expense.businessPurpose,
-          billable: body.billable !== undefined ? body.billable : expense.billable,
-          location: body.location || expense.location,
-          receiptUrl: body.receiptUrl !== undefined ? body.receiptUrl : expense.receiptUrl,
-          taxAmount: parsedTax,
-          referenceNumber: body.referenceNumber !== undefined ? body.referenceNumber : expense.referenceNumber,
+          title: input.title ?? expense.title,
+          category: input.category ?? expense.category,
+          amount,
+          taxAmount,
+          currency: input.currency ?? expense.currency,
+          date: input.date ?? expense.date,
+          paymentMethod: (input.paymentMethod as any) ?? expense.paymentMethod,
+          merchant: input.merchant || expense.merchant,
+          businessPurpose: input.businessPurpose ?? expense.businessPurpose,
+          billable: input.billable ?? expense.billable,
+          location: input.location ?? expense.location,
+          receiptUrl: input.receiptUrl ?? expense.receiptUrl,
+          referenceNumber: input.referenceNumber ?? expense.referenceNumber,
           status: nextStatus as any,
-          ...(replaceItems
-            ? {
-                items: {
-                  create: body.items.map((item: any) => ({
-                    description: item.description || '',
-                    amount: isNaN(parseFloat(item.amount)) ? 0.0 : parseFloat(item.amount),
-                    taxAmount: isNaN(parseFloat(item.taxAmount)) ? 0.0 : parseFloat(item.taxAmount),
-                    category: item.category || body.category || expense.category,
-                  })),
-                },
-              }
-            : {}),
         },
-        include: {
-          items: true,
-          employee: { select: SAFE_EMPLOYEE_FIELDS },
-        },
-      }),
-    ]);
-    const updated = results[results.length - 1];
+      });
+      if (res.count === 0) {
+        throw new ConflictException('This claim was changed by someone else. Refresh and try again.');
+      }
+      if (replaceItems) {
+        await tx.expenseItem.deleteMany({ where: { expenseId: id } });
+        if (input.items!.length) {
+          await tx.expenseItem.createMany({
+            data: input.items!.map((item) => ({
+              ...item,
+              expenseId: id,
+              category: item.category || input.category || expense.category,
+            })),
+          });
+        }
+      }
+      return tx.expense.findUnique({
+        where: { id },
+        include: { items: true, employee: { select: SAFE_EMPLOYEE_FIELDS } },
+      });
+    });
 
     return {
       message: 'Expense updated in database',
@@ -212,18 +224,31 @@ export class ExpensesController {
       throw new ForbiddenException('Access denied: You are not authorized to delete another employee expense claim.');
     }
 
-    // Regular non-admin employees cannot delete approved/reimbursed claims, but Admins have full database control
-    if (!isAdmin && (expense.status === 'APPROVED' || expense.status === 'REIMBURSED')) {
-      throw new ForbiddenException('Cannot delete an expense claim that has already been approved or reimbursed.');
+    // Approved / reimbursed claims are financial records: only a Super Admin may remove them
+    const isFinal = expense.status === 'APPROVED' || expense.status === 'REIMBURSED';
+    if (isFinal && req.user.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Approved or reimbursed claims can only be deleted by a Super Admin.');
+    }
+    // Claims in review can't be pulled out from under the approver by the employee
+    if (!isAdmin && (expense.status === 'PENDING_MANAGER' || expense.status === 'PENDING_FINANCE')) {
+      throw new ForbiddenException('This claim is under review and can no longer be deleted.');
     }
 
-    // Cascade delete all child associations safely in a transaction
+    // Cascade delete all child associations safely in a transaction, and keep an audit trail entry
     await this.prisma.$transaction([
       this.prisma.expenseItem.deleteMany({ where: { expenseId: id } }),
       this.prisma.expenseApproval.deleteMany({ where: { expenseId: id } }),
       this.prisma.reimbursement.deleteMany({ where: { expenseId: id } }),
       this.prisma.expenseTag.deleteMany({ where: { expenseId: id } }),
       this.prisma.expense.delete({ where: { id } }),
+      this.prisma.auditLog.create({
+        data: {
+          userId: req.user.id,
+          action: 'EXPENSE_DELETED',
+          details: `Deleted claim ${expense.referenceNumber || id} "${expense.title}" (${expense.currency} ${expense.amount}, status ${expense.status}, owner ${expense.employeeId}).`,
+          ipAddress: req.ip || '',
+        },
+      }),
     ]);
 
     return {

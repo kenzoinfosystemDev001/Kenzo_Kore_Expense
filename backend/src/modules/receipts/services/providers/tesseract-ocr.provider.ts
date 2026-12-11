@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ServiceUnavailableException, OnModuleDestroy } from '@nestjs/common';
 import { createWorker } from 'tesseract.js';
 import {
   IOcrProvider,
@@ -7,10 +7,77 @@ import {
   StructuredLineItem,
 } from '../../interfaces/ocr-provider.interface';
 
+const OCR_TIMEOUT_MS = 45_000;
+const MAX_QUEUED_JOBS = 4; // beyond this, ask the user to retry instead of piling up memory
+const MAX_IMAGE_PIXELS = 25_000_000; // ~25 MP; larger images can exhaust memory during OCR
+const MAX_PDF_PAGES = 20;
+
+/** Reads width/height from PNG / JPEG / WEBP headers without decoding the image. */
+function readImageSize(buf: Buffer): { width: number; height: number } | null {
+  try {
+    if (buf[0] === 0x89 && buf[1] === 0x50) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) { i++; continue; }
+        const marker = buf[i + 1];
+        const len = buf.readUInt16BE(i + 2);
+        // SOF0..SOF15 except DHT(C4), JPG(C8), DAC(CC)
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+        }
+        i += 2 + len;
+      }
+      return null;
+    }
+    if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') {
+      const chunk = buf.slice(12, 16).toString('ascii');
+      if (chunk === 'VP8X') return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+      if (chunk === 'VP8 ') return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      if (chunk === 'VP8L') {
+        const b = buf.readUInt32LE(21);
+        return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+      }
+    }
+  } catch {
+    /* unreadable header: let OCR decide */
+  }
+  return null;
+}
+
 @Injectable()
-export class TesseractOcrProvider implements IOcrProvider {
+export class TesseractOcrProvider implements IOcrProvider, OnModuleDestroy {
   readonly providerName = 'tesseract';
   private readonly logger = new Logger(TesseractOcrProvider.name);
+
+  // One shared worker, one job at a time: OCR is memory-heavy and the server is small
+  private worker: any = null;
+  private workerReady: Promise<any> | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  private pending = 0;
+
+  async onModuleDestroy() {
+    await this.resetWorker();
+  }
+
+  private getWorker(): Promise<any> {
+    if (!this.workerReady) {
+      this.workerReady = createWorker('eng').then((w) => (this.worker = w));
+      this.workerReady.catch(() => {
+        this.workerReady = null;
+      });
+    }
+    return this.workerReady;
+  }
+
+  private async resetWorker() {
+    const w = this.worker;
+    this.worker = null;
+    this.workerReady = null;
+    if (w) await w.terminate().catch(() => null);
+  }
 
   /**
    * Main entrypoint for document extraction (PDF & Images)
@@ -29,9 +96,11 @@ export class TesseractOcrProvider implements IOcrProvider {
 
       // If PDF contains no selectable text layer (scanned document), log and fallback
       if (!rawText || rawText.trim().length < 20) {
-        this.logger.log(`[TesseractOcrProvider] PDF has no selectable text layer. Falling back to OCR...`);
-        isScannedPdf = true;
-        rawText = await this.extractFromImage(file.buffer);
+        // Tesseract cannot read PDF files directly; scanned PDFs need an image instead
+        this.logger.log(`[TesseractOcrProvider] PDF has no selectable text layer (scanned PDF).`);
+        throw new BadRequestException(
+          'This PDF is a scanned image, so its text could not be read. Upload a photo or image of the receipt to auto-fill, or enter the details manually.',
+        );
       }
     } else {
       this.logger.log(`[TesseractOcrProvider] Running Tesseract WASM OCR on image: ${file.originalname}`);
@@ -49,10 +118,14 @@ export class TesseractOcrProvider implements IOcrProvider {
       const pdfModule = require('pdf-parse');
       if (pdfModule.PDFParse) {
         const parser = new pdfModule.PDFParse({ data: buffer, verbosity: 0 });
-        await parser.load();
-        const res = await parser.getText();
-        const pageCount = res?.total || res?.pages?.length || 1;
-        return { text: res?.text || '', pageCount };
+        try {
+          await parser.load();
+          const res = await parser.getText({ first: MAX_PDF_PAGES });
+          const pageCount = res?.total || res?.pages?.length || 1;
+          return { text: res?.text || '', pageCount };
+        } finally {
+          await parser.destroy().catch(() => null);
+        }
       } else if (typeof pdfModule === 'function') {
         const data = await pdfModule(buffer);
         return { text: data.text || '', pageCount: data.numpages || 1 };
@@ -68,16 +141,43 @@ export class TesseractOcrProvider implements IOcrProvider {
    * Image OCR using Tesseract WASM
    */
   private async extractFromImage(buffer: Buffer): Promise<string> {
-    let worker: any = null;
+    const size = readImageSize(buffer);
+    if (size && size.width * size.height > MAX_IMAGE_PIXELS) {
+      throw new BadRequestException('This image is too large to scan. Please upload a smaller photo (under 25 megapixels).');
+    }
+    if (this.pending >= MAX_QUEUED_JOBS) {
+      throw new ServiceUnavailableException('The receipt scanner is busy. Please try again in a few seconds.');
+    }
+
+    this.pending++;
+    const job = this.queue.then(() => this.recognizeWithTimeout(buffer));
+    this.queue = job.catch(() => null); // keep the queue moving after a failure
     try {
-      worker = await createWorker('eng');
-      const ret = await worker.recognize(buffer);
-      await worker.terminate();
-      return ret.data.text || '';
+      return await job;
+    } finally {
+      this.pending--;
+    }
+  }
+
+  private async recognizeWithTimeout(buffer: Buffer): Promise<string> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const worker = await this.getWorker();
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('OCR_TIMEOUT')), OCR_TIMEOUT_MS);
+      });
+      const ret: any = await Promise.race([worker.recognize(buffer), timeout]);
+      return ret?.data?.text || '';
     } catch (err: any) {
-      if (worker) await worker.terminate().catch(() => null);
-      this.logger.error(`[TesseractOcrProvider] OCR recognition error: ${err.message}`);
-      throw new BadRequestException(`OCR engine failed to recognize document: ${err.message}`);
+      // A timed-out or crashed worker may be stuck: replace it for the next job
+      await this.resetWorker();
+      this.logger.error(`[TesseractOcrProvider] OCR recognition error: ${err?.message || err}`);
+      if (err?.message === 'OCR_TIMEOUT') {
+        throw new BadRequestException('Reading the receipt took too long. Please try a clearer or smaller image.');
+      }
+      throw new BadRequestException('The receipt image could not be read.');
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

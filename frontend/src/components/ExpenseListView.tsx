@@ -106,6 +106,8 @@ export const ExpenseListView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [activeExpense, setActiveExpense] = useState<Expense | null>(null);
   const [adminComment, setAdminComment] = useState('');
+  const [actionBusy, setActionBusy] = useState<ExpenseStatus | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [viewerReceipt, setViewerReceipt] = useState<{ url: string; title: string } | null>(null);
 
   // Export panel state
@@ -174,28 +176,38 @@ export const ExpenseListView: React.FC = () => {
       commentToUse = reason.trim() || `${status} by Admin ${currentUser.name}`;
     }
 
-    updateExpenseStatus(activeExpense.id, status, commentToUse);
+    if (actionBusy) return;
+    setActionBusy(status);
+    const result = await updateExpenseStatus(activeExpense.id, status, commentToUse);
+    setActionBusy(null);
 
-    if (status === 'Approved' || status === 'Reimbursed') {
+    if (!result.success) {
+      toast.error('Could not update the claim', result.message);
+      return;
+    }
+
+    const newStatus = result.newStatus || status;
+    if (newStatus === 'Approved') {
       confetti({
         particleCount: 100,
         spread: 70,
         origin: { y: 0.6 },
       });
     }
-    toast.success(`Expense ${status.toLowerCase()}`, activeExpense.title);
+    if (newStatus === 'Pending Finance') toast.success('Approved, sent to finance review', activeExpense.title);
+    else toast.success(`Expense ${newStatus.toLowerCase()}`, activeExpense.title);
 
-    // Refresh active modal status
+    // Show the claim's real new status in the open dialog
     setActiveExpense(prev =>
       prev
         ? {
             ...prev,
-            status: status,
+            status: newStatus,
             history: [
               ...prev.history,
               {
                 id: `h_temp_${Date.now()}`,
-                status: status,
+                status: newStatus,
                 updatedBy: currentUser.name,
                 updatedAt: new Date().toISOString(),
                 comment: commentToUse,
@@ -216,12 +228,11 @@ export const ExpenseListView: React.FC = () => {
       tone: 'danger',
     });
     if (!ok) return;
-    try {
-      await deleteExpense(exp.id);
-      toast.success('Expense deleted', exp.title);
-    } catch (err: any) {
-      toast.error('Could not delete expense', err?.message);
-    }
+    setDeletingId(exp.id);
+    const result = await deleteExpense(exp.id);
+    setDeletingId(null);
+    if (result.success) toast.success('Expense deleted', exp.title);
+    else toast.error('Could not delete expense', result.message);
   };
 
   // Expenses that will be exported: current search/status/category filters + chosen date range
@@ -344,10 +355,13 @@ export const ExpenseListView: React.FC = () => {
           <Button variant="ghost" size="icon-sm" onClick={() => setActiveExpense(e)} aria-label={`View ${e.title}`} title="View details">
             <Eye />
           </Button>
-          {(e.status === 'Draft' || !isEmployee) && (
+          {(e.status === 'Draft' ||
+            (!isEmployee && (currentUser.role === 'Super Admin' || (e.status !== 'Approved' && e.status !== 'Reimbursed')))) && (
             <Button
               variant="ghost"
               size="icon-sm"
+              loading={deletingId === e.id}
+              disabled={!!deletingId}
               onClick={() => handleDelete(e)}
               aria-label={`Delete ${e.title}`}
               title="Delete expense"
@@ -370,7 +384,9 @@ export const ExpenseListView: React.FC = () => {
       ae.businessPurpose.toLowerCase().includes('pdf'));
   const receiptIsImage =
     !!ae?.receiptUrl && (ae.receiptUrl.startsWith('blob:') || ae.receiptUrl.startsWith('http') || ae.receiptUrl.startsWith('data:'));
-  const canReview = !isEmployee && !!ae && ['Submitted', 'Pending Manager', 'Pending Finance'].includes(ae.status);
+  // Reviewers can't act on their own claims (the server refuses it too)
+  const canReview =
+    !isEmployee && !!ae && ae.employeeId !== currentUser.id && ['Submitted', 'Pending Manager', 'Pending Finance'].includes(ae.status);
 
   return (
     <div className="space-y-6">
@@ -486,14 +502,14 @@ export const ExpenseListView: React.FC = () => {
         footer={
           canReview ? (
             <>
-              <Button variant="secondary" icon={<Undo2 />} onClick={() => handleAction('Returned')}>
+              <Button variant="secondary" icon={<Undo2 />} onClick={() => handleAction('Returned')} loading={actionBusy === 'Returned'} disabled={!!actionBusy}>
                 Return for changes
               </Button>
-              <Button variant="danger" icon={<XCircle />} onClick={() => handleAction('Rejected')}>
+              <Button variant="danger" icon={<XCircle />} onClick={() => handleAction('Rejected')} loading={actionBusy === 'Rejected'} disabled={!!actionBusy}>
                 Reject
               </Button>
-              <Button icon={<CheckCircle2 />} onClick={() => handleAction('Approved')}>
-                Approve claim
+              <Button icon={<CheckCircle2 />} onClick={() => handleAction('Approved')} loading={actionBusy === 'Approved'} disabled={!!actionBusy}>
+                {ae?.status === 'Pending Finance' ? 'Final approval' : 'Approve claim'}
               </Button>
             </>
           ) : (

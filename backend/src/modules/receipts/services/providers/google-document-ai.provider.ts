@@ -135,7 +135,7 @@ export class GoogleDocumentAiProvider implements IOcrProvider {
       };
     } catch (err: any) {
       this.logger.error(`[GoogleDocumentAiProvider] Failed: ${err.message}`);
-      throw new BadRequestException(`Google Document AI processing failed: ${err.message}`);
+      throw new BadRequestException('The receipt could not be read by Document AI.');
     }
   }
 

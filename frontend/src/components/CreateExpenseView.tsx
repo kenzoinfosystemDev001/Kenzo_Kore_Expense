@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { useApp, API_BASE_URL } from '../AppContext';
+import { useApp, todayLocal } from '../AppContext';
+import { apiRequest } from '../api/client';
 import { ExpenseCategory, PaymentMethod } from '../types';
 import {
   UploadCloud,
@@ -66,7 +67,7 @@ export const CreateExpenseView: React.FC = () => {
   const [category, setCategory] = useState<ExpenseCategory>('Meals');
   const [amount, setAmount] = useState<number>(0);
   const [currency, setCurrency] = useState<string>('INR');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(todayLocal);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [merchant, setMerchant] = useState('');
   const [businessPurpose, setBusinessPurpose] = useState('');
@@ -74,6 +75,22 @@ export const CreateExpenseView: React.FC = () => {
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [receiptUrl, setReceiptUrl] = useState<string | undefined>(undefined);
+  // Type of the selected file, so a local PDF preview (blob: link) is recognised as a PDF
+  const [receiptMime, setReceiptMime] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<false | 'draft' | 'submit'>(false);
+
+  // Free the memory of local preview links when they're replaced or the form closes
+  const localPreviewRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const prev = localPreviewRef.current;
+    if (prev && prev !== receiptUrl) {
+      URL.revokeObjectURL(prev);
+      localPreviewRef.current = null;
+    }
+  }, [receiptUrl]);
+  React.useEffect(() => () => {
+    if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
+  }, []);
   const [taxAmount, setTaxAmount] = useState<number>(0);
   const [gstNumber, setGstNumber] = useState('');
   const [referenceNumber, setReferenceNumber] = useState('');
@@ -98,8 +115,11 @@ export const CreateExpenseView: React.FC = () => {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
+  // Bumped when the camera is closed, so a stream that arrives afterwards is stopped instead of kept
+  const cameraSessionRef = React.useRef(0);
 
   const initCameraStream = async (targetDeviceId?: string) => {
+    const session = ++cameraSessionRef.current;
     setCameraError('');
     setIsCameraLoading(true);
 
@@ -161,6 +181,12 @@ export const CreateExpenseView: React.FC = () => {
       return;
     }
 
+    // The camera dialog was closed while permission was pending: release the camera right away
+    if (session !== cameraSessionRef.current) {
+      stream?.getTracks().forEach(track => track.stop());
+      return;
+    }
+
     streamRef.current = stream;
 
     try {
@@ -211,6 +237,7 @@ export const CreateExpenseView: React.FC = () => {
   }, [isCameraOpen]);
 
   const stopCamera = () => {
+    cameraSessionRef.current++;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
@@ -255,49 +282,60 @@ export const CreateExpenseView: React.FC = () => {
   /**
    * Real Production OCR Document Upload & Extraction
    */
+  const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
+  const ALLOWED_RECEIPT_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
   const handleFileUpload = async (file: File) => {
-    // 1. Show immediate local preview
+    if (isScanning) return;
+    if (file.size > MAX_RECEIPT_BYTES) {
+      toast.error('File is too large', 'Receipts can be up to 10 MB.');
+      return;
+    }
+    if (file.type && !ALLOWED_RECEIPT_TYPES.includes(file.type)) {
+      toast.error('Unsupported file type', 'Upload a JPG, PNG, WEBP image or a PDF.');
+      return;
+    }
+
+    // 1. Show immediate local preview (replaced by the stored link once uploaded)
     const localPreviewUrl = URL.createObjectURL(file);
+    localPreviewRef.current = localPreviewUrl;
     setReceiptUrl(localPreviewUrl);
+    setReceiptMime(file.type);
 
     setIsScanning(true);
     setScanProgress(15);
     setScanStep('1. Validating document & uploading to secure storage...');
 
+    const progressTimer = window.setInterval(() => {
+      setScanProgress(prev => (prev < 80 ? prev + 10 : prev));
+    }, 300);
+
     try {
       const formData = new FormData();
       formData.append('file', file);
-
-      const token = localStorage.getItem('kenzo_kore_jwt');
-
-      // Progress animation update
-      const progressTimer = setInterval(() => {
-        setScanProgress(prev => {
-          if (prev < 80) return prev + 10;
-          return prev;
-        });
-      }, 300);
-
       setScanStep('2. Running OCR & neural text extraction...');
 
-      const response = await fetch(`${API_BASE_URL}/receipts/process-ocr`, {
-        method: 'POST',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        body: formData,
-      });
+      let res = await apiRequest('/receipts/process-ocr', { method: 'POST', formData });
 
-      clearInterval(progressTimer);
+      // Scanner unavailable or failed outright: still store the receipt so it isn't lost
+      if (!res.ok && res.status !== 400 && res.status !== 401) {
+        const plain = new FormData();
+        plain.append('file', file);
+        const up = await apiRequest('/receipts/upload', { method: 'POST', formData: plain });
+        if (up.ok && up.data?.fileUrl) {
+          res = { ...up, data: { receiptUrl: up.data.fileUrl, extractedData: null, ocrError: res.message } };
+        }
+      }
+
+      window.clearInterval(progressTimer);
       setScanProgress(90);
       setScanStep('3. Parsing merchant, amounts, tax & itemization...');
 
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.message || 'OCR extraction failed');
+      if (!res.ok) {
+        throw new Error(res.message || 'The receipt could not be uploaded.');
       }
 
-      const result = await response.json();
+      const result = res.data || {};
       const extracted = result.extractedData;
 
       if (result.receiptUrl) {
@@ -353,24 +391,28 @@ export const CreateExpenseView: React.FC = () => {
           confidence: extracted.confidence || { merchant: 0.9, amount: 0.9, date: 0.9, taxAmount: 0.8, overall: 0.88 },
           fileName: file.name
         });
-      }
 
-      setScanProgress(100);
-      setScanStep('4. Form pre-filled! Please review and verify all fields below.');
-
-      setTimeout(() => {
+        setScanProgress(100);
+        setScanStep('4. Form pre-filled! Please review and verify all fields below.');
+        setTimeout(() => {
+          setIsScanning(false);
+          confetti({ particleCount: 75, spread: 60, origin: { y: 0.6 } });
+        }, 500);
+      } else {
+        // Stored, but not readable: keep the receipt and let the user type the details
+        setScanProgress(100);
         setIsScanning(false);
-        confetti({
-          particleCount: 75,
-          spread: 60,
-          origin: { y: 0.6 }
-        });
-      }, 500);
-
+        toast.warning('Receipt attached, but it could not be read automatically', result.ocrError || 'Please enter the details manually.');
+      }
     } catch (err: any) {
-      console.error('OCR Processing error:', err);
+      console.error('Receipt upload error:', err);
       setIsScanning(false);
-      toast.warning('Could not read the receipt automatically', err.message || 'Please enter the details manually.');
+      // Nothing was stored: don't keep a preview link that would be saved with the claim
+      setReceiptUrl(undefined);
+      setReceiptMime('');
+      toast.error('Could not upload the receipt', err?.message || 'Please try again.');
+    } finally {
+      window.clearInterval(progressTimer);
     }
   };
 
@@ -394,8 +436,14 @@ export const CreateExpenseView: React.FC = () => {
     );
   };
 
-  const handleSubmit = (e: React.FormEvent, isDraft = false) => {
+  const handleSubmit = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
+    if (isScanning) {
+      toast.info('Receipt is still uploading', 'Please wait a moment and try again.');
+      return;
+    }
 
     if (!merchant || amount <= 0) {
       setSubmitAttempted(true);
@@ -403,7 +451,8 @@ export const CreateExpenseView: React.FC = () => {
       return;
     }
 
-    createExpense({
+    setIsSubmitting(isDraft ? 'draft' : 'submit');
+    const result = await createExpense({
       title: title || `${category} - ${merchant}`,
       category,
       amount,
@@ -415,7 +464,8 @@ export const CreateExpenseView: React.FC = () => {
       billable,
       location,
       description,
-      receiptUrl,
+      // A local preview link only exists in this browser; never save it with the claim
+      receiptUrl: receiptUrl && !receiptUrl.startsWith('blob:') ? receiptUrl : undefined,
       taxAmount,
       referenceNumber,
       tags: tagsInput ? tagsInput.split(',').map(t => t.trim()) : [],
@@ -428,17 +478,28 @@ export const CreateExpenseView: React.FC = () => {
       })),
       isDraft
     });
+    setIsSubmitting(false);
 
-    confetti({
-      particleCount: 150,
-      spread: 80,
-      origin: { y: 0.5 }
-    });
+    if (!result.success) {
+      // Keep everything the user typed so they can fix it and try again
+      toast.error(isDraft ? 'Could not save the draft' : 'Could not submit the expense', result.message);
+      return;
+    }
 
+    if (!isDraft) {
+      confetti({
+        particleCount: 150,
+        spread: 80,
+        origin: { y: 0.5 }
+      });
+    }
+    toast.success(isDraft ? 'Draft saved' : 'Expense submitted for approval');
     setCurrentTab('expenses');
   };
 
-  const isPdfReceipt = !!receiptUrl && (receiptUrl.includes('application/pdf') || receiptUrl.endsWith('.pdf'));
+  const isPdfReceipt =
+    !!receiptUrl &&
+    (receiptMime === 'application/pdf' || receiptUrl.startsWith('data:application/pdf') || /\.pdf($|\?)/i.test(receiptUrl));
   const merchantError = submitAttempted && !merchant ? 'Merchant is required.' : undefined;
   const amountError = submitAttempted && amount <= 0 ? 'Enter an amount greater than 0.' : undefined;
   const lineItemsTotal = lineItems.reduce((s, i) => s + (Number(i.amount) || 0), 0);
@@ -719,10 +780,21 @@ export const CreateExpenseView: React.FC = () => {
               <Button variant="ghost" onClick={() => setCurrentTab('expenses')}>
                 Cancel
               </Button>
-              <Button variant="secondary" onClick={e => handleSubmit(e, true)}>
+              <Button
+                variant="secondary"
+                onClick={e => handleSubmit(e, true)}
+                loading={isSubmitting === 'draft'}
+                disabled={!!isSubmitting || isScanning}
+              >
                 Save as draft
               </Button>
-              <Button type="submit" icon={<Check />} onClick={() => setSubmitAttempted(true)}>
+              <Button
+                type="submit"
+                icon={<Check />}
+                onClick={() => setSubmitAttempted(true)}
+                loading={isSubmitting === 'submit'}
+                disabled={!!isSubmitting || isScanning}
+              >
                 Submit for approval
               </Button>
             </div>

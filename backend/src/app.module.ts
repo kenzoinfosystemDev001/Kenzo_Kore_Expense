@@ -16,7 +16,8 @@ import { PrismaModule } from './database/prisma.module';
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 100, // 100 requests per minute general limit
+        // Per client IP (behind an office NAT many people share one IP), so leave headroom
+        limit: 300,
       },
     ]),
     PrismaModule,

@@ -35,6 +35,8 @@ export const ApprovalQueueView: React.FC = () => {
   const { expenses, updateExpenseStatus, currentUser } = useApp();
   const toast = useToast();
   const [comments, setComments] = useState<{ [key: string]: string }>({});
+  // Claim currently being approved / returned / rejected (blocks double clicks)
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [viewerReceipt, setViewerReceipt] = useState<{ url: string; title: string } | null>(null);
   const [search, setSearch] = useState('');
   const [employeeFilter, setEmployeeFilter] = useState('ALL');
@@ -49,8 +51,15 @@ export const ApprovalQueueView: React.FC = () => {
     reason: '',
   });
 
-  const pendingExpenses = expenses.filter(
-    e => e.status === 'Submitted' || e.status === 'Pending Manager' || e.status === 'Pending Finance',
+  // Your own claims are reviewed by someone else, so they aren't in your queue
+  const pendingExpenses = useMemo(
+    () =>
+      expenses.filter(
+        e =>
+          e.employeeId !== currentUser.id &&
+          (e.status === 'Submitted' || e.status === 'Pending Manager' || e.status === 'Pending Finance'),
+      ),
+    [expenses, currentUser.id],
   );
 
   const employeeOptions = useMemo(() => Array.from(new Set(pendingExpenses.map(e => e.employeeName))).sort(), [pendingExpenses]);
@@ -77,20 +86,31 @@ export const ApprovalQueueView: React.FC = () => {
   const flaggedCount = pendingExpenses.filter(e => e.policyViolations.length > 0 || e.duplicateDetected).length;
   const filtersActive = search || employeeFilter !== 'ALL' || categoryFilter !== 'ALL';
 
-  const handleAction = (id: string, status: ExpenseStatus, customComment?: string) => {
+  const handleAction = async (id: string, status: ExpenseStatus, customComment?: string) => {
+    if (busyId) return;
     const comment = customComment !== undefined ? customComment : comments[id] || '';
-    updateExpenseStatus(id, status, comment);
+    setBusyId(id);
+    const result = await updateExpenseStatus(id, status, comment);
+    setBusyId(null);
 
-    if (status === 'Approved' || status === 'Reimbursed') {
+    if (!result.success) {
+      toast.error('Could not update the claim', result.message);
+      return;
+    }
+
+    const newStatus = result.newStatus || status;
+    if (newStatus === 'Approved') {
       confetti({
         particleCount: 80,
         spread: 50,
         origin: { y: 0.7 },
       });
-      toast.success('Expense approved');
-    } else if (status === 'Returned') {
+      toast.success('Expense fully approved');
+    } else if (newStatus === 'Pending Finance') {
+      toast.success('Approved, sent to finance review', 'It stays in the queue for the final approval.');
+    } else if (newStatus === 'Returned') {
       toast.info('Expense returned to employee');
-    } else if (status === 'Rejected') {
+    } else if (newStatus === 'Rejected') {
       toast.warning('Expense rejected');
     }
 
@@ -297,16 +317,23 @@ export const ApprovalQueueView: React.FC = () => {
                     />
                   </div>
                   <div className="grid grid-cols-3 lg:grid-cols-1 gap-2 mt-auto">
-                    <Button icon={<Check />} onClick={() => handleAction(exp.id, 'Approved')} title="Approve this expense">
-                      Approve
+                    <Button
+                      icon={<Check />}
+                      onClick={() => handleAction(exp.id, 'Approved')}
+                      loading={busyId === exp.id}
+                      disabled={!!busyId}
+                      title={exp.status === 'Pending Finance' ? 'Give the final approval' : 'Approve and send to finance review'}
+                    >
+                      {exp.status === 'Pending Finance' ? 'Final approve' : 'Approve'}
                     </Button>
-                    <Button variant="secondary" icon={<RotateCcw />} onClick={() => openActionModal(exp, 'Returned')} title="Return to employee for corrections">
+                    <Button variant="secondary" icon={<RotateCcw />} onClick={() => openActionModal(exp, 'Returned')} disabled={!!busyId} title="Return to employee for corrections">
                       Return
                     </Button>
                     <Button
                       variant="secondary"
                       icon={<X />}
                       onClick={() => openActionModal(exp, 'Rejected')}
+                      disabled={!!busyId}
                       className="text-danger hover:bg-danger-soft hover:border-danger-border"
                       title="Reject this expense"
                     >
