@@ -10,6 +10,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { SAFE_EMPLOYEE_FIELDS } from '../../common/safe-user';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -28,7 +29,7 @@ export class ApprovalsController {
       },
       include: {
         items: true,
-        employee: true,
+        employee: { select: SAFE_EMPLOYEE_FIELDS },
       },
       orderBy: { createdAt: 'desc' },
     });

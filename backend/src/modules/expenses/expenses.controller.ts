@@ -12,6 +12,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { SAFE_EMPLOYEE_FIELDS } from '../../common/safe-user';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('api/v1/expenses')
@@ -32,7 +33,7 @@ export class ExpensesController {
     return this.prisma.expense.findMany({
       where: isPrivileged ? {} : { employeeId: user.id },
       include: {
-        employee: true,
+        employee: { select: SAFE_EMPLOYEE_FIELDS },
         department: { select: { name: true } },
         items: true,
         approvals: true,
@@ -49,7 +50,7 @@ export class ExpensesController {
     const expense = await this.prisma.expense.findUnique({
       where: { id },
       include: {
-        employee: true,
+        employee: { select: SAFE_EMPLOYEE_FIELDS },
         department: { select: { name: true } },
         items: true,
         approvals: true,
@@ -109,7 +110,7 @@ export class ExpensesController {
       },
       include: {
         items: true,
-        employee: true,
+        employee: { select: SAFE_EMPLOYEE_FIELDS },
       },
     });
 
@@ -129,47 +130,69 @@ export class ExpensesController {
       throw new ForbiddenException('Access denied: You are not authorized to edit another employee expense claim.');
     }
 
-    // Do not allow editing if already approved or reimbursed
-    if (expense.status === 'APPROVED' || expense.status === 'REIMBURSED') {
-      throw new ForbiddenException('Cannot modify an expense claim that has already been approved or reimbursed.');
+    // Claims can only be edited before review starts (or after being returned for changes),
+    // so an amount can never change after an approver has acted on it.
+    const EDITABLE_STATUSES = ['DRAFT', 'SUBMITTED', 'RETURNED'];
+    if (!EDITABLE_STATUSES.includes(expense.status)) {
+      throw new ForbiddenException('This claim is under review or already decided and can no longer be edited.');
     }
 
-    // Drop old items and recreate
-    await this.prisma.expenseItem.deleteMany({ where: { expenseId: id } });
+    // Status is never taken from the client: approve / return / reject go through /approvals.
+    // The only transition allowed here is the owner (re)submitting a draft or returned claim.
+    let nextStatus: string = expense.status;
+    if (body.status !== undefined && body.status !== null && body.status !== '') {
+      const requested = String(body.status).toUpperCase();
+      const isOwner = expense.employeeId === req.user.id;
+      if (requested === 'SUBMITTED' && isOwner && (expense.status === 'DRAFT' || expense.status === 'RETURNED')) {
+        nextStatus = 'SUBMITTED';
+      } else if (requested !== expense.status) {
+        throw new ForbiddenException('Expense status cannot be changed here. Use the approval workflow.');
+      }
+    }
 
     const parsedAmount = isNaN(parseFloat(body.amount)) ? expense.amount : parseFloat(body.amount);
-    const parsedTax = isNaN(parseFloat(body.taxAmount)) ? 0.0 : parseFloat(body.taxAmount);
+    const parsedTax = isNaN(parseFloat(body.taxAmount)) ? expense.taxAmount : parseFloat(body.taxAmount);
 
-    const updated = await this.prisma.expense.update({
-      where: { id },
-      data: {
-        title: body.title || expense.title,
-        category: body.category || expense.category,
-        amount: parsedAmount,
-        date: body.date ? new Date(body.date) : expense.date,
-        paymentMethod: body.paymentMethod || expense.paymentMethod,
-        merchant: body.merchant || expense.merchant,
-        businessPurpose: body.businessPurpose !== undefined ? body.businessPurpose : expense.businessPurpose,
-        billable: body.billable !== undefined ? body.billable : expense.billable,
-        location: body.location || expense.location,
-        receiptUrl: body.receiptUrl !== undefined ? body.receiptUrl : expense.receiptUrl,
-        taxAmount: parsedTax,
-        referenceNumber: body.referenceNumber !== undefined ? body.referenceNumber : expense.referenceNumber,
-        status: body.status || expense.status,
-        items: {
-          create: body.items?.map((item: any) => ({
-            description: item.description || '',
-            amount: isNaN(parseFloat(item.amount)) ? 0.0 : parseFloat(item.amount),
-            taxAmount: isNaN(parseFloat(item.taxAmount)) ? 0.0 : parseFloat(item.taxAmount),
-            category: item.category || body.category || expense.category,
-          })) || [],
+    // Replace line items (only when the client sends them) and update the claim in one transaction
+    const replaceItems = Array.isArray(body.items);
+    const results = await this.prisma.$transaction([
+      ...(replaceItems ? [this.prisma.expenseItem.deleteMany({ where: { expenseId: id } })] : []),
+      this.prisma.expense.update({
+        where: { id },
+        data: {
+          title: body.title || expense.title,
+          category: body.category || expense.category,
+          amount: parsedAmount,
+          date: body.date ? new Date(body.date) : expense.date,
+          paymentMethod: body.paymentMethod || expense.paymentMethod,
+          merchant: body.merchant || expense.merchant,
+          businessPurpose: body.businessPurpose !== undefined ? body.businessPurpose : expense.businessPurpose,
+          billable: body.billable !== undefined ? body.billable : expense.billable,
+          location: body.location || expense.location,
+          receiptUrl: body.receiptUrl !== undefined ? body.receiptUrl : expense.receiptUrl,
+          taxAmount: parsedTax,
+          referenceNumber: body.referenceNumber !== undefined ? body.referenceNumber : expense.referenceNumber,
+          status: nextStatus as any,
+          ...(replaceItems
+            ? {
+                items: {
+                  create: body.items.map((item: any) => ({
+                    description: item.description || '',
+                    amount: isNaN(parseFloat(item.amount)) ? 0.0 : parseFloat(item.amount),
+                    taxAmount: isNaN(parseFloat(item.taxAmount)) ? 0.0 : parseFloat(item.taxAmount),
+                    category: item.category || body.category || expense.category,
+                  })),
+                },
+              }
+            : {}),
         },
-      },
-      include: {
-        items: true,
-        employee: true,
-      },
-    });
+        include: {
+          items: true,
+          employee: { select: SAFE_EMPLOYEE_FIELDS },
+        },
+      }),
+    ]);
+    const updated = results[results.length - 1];
 
     return {
       message: 'Expense updated in database',

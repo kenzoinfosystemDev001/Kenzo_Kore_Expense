@@ -4,6 +4,9 @@ import { AppModule } from './app.module';
 import { appConfig } from './config/env';
 
 async function bootstrap() {
+  // Fail fast with a clear message if required secrets are missing
+  appConfig.getJwtSecret();
+
   const app = await NestFactory.create(AppModule);
 
   app.getHttpAdapter().getInstance().disable('x-powered-by');

@@ -21,10 +21,18 @@ export const appConfig = {
       .map((origin) => origin.trim().replace(/\/$/, ''))
       .filter(Boolean),
   ],
+  /**
+   * Signing key for login tokens. There is deliberately no fallback: a missing or weak secret
+   * would let anyone forge tokens, so the server refuses to start instead.
+   */
   getJwtSecret(): string {
-    return readEnv('JWT_SECRET', 'kenzo_kore_expense_secret_key_2026_production');
-  },
-  getScimToken(): string {
-    return readEnv('SCIM_BEARER_TOKEN', 'kenzo_scim_provisioning_key_2026');
+    const secret = (process.env.JWT_SECRET || '').trim();
+    if (secret.length < 32) {
+      throw new Error(
+        'JWT_SECRET is missing or too short. Set it to a random string of at least 32 characters ' +
+          '(for example: node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'hex\'))").',
+      );
+    }
+    return secret;
   },
 };

@@ -122,8 +122,8 @@ export const SettingsView: React.FC = () => {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    if (!name || !email || !designation) {
-      setFormError('Please fill in name, email and designation.');
+    if (!name || !email || !designation || !password) {
+      setFormError('Please fill in name, email, designation and password.');
       return;
     }
     setSubmitting(true);
@@ -131,7 +131,7 @@ export const SettingsView: React.FC = () => {
       const res = await addUser({
         name,
         email,
-        password: password || 'Kenzo@2026',
+        password,
         role,
         designation,
         departmentId,
@@ -504,7 +504,7 @@ export const SettingsView: React.FC = () => {
               {id => (
                 <Select id={id} value={role} onChange={e => setRole(e.target.value as 'Employee' | 'Admin')}>
                   <option value="Employee">Employee</option>
-                  <option value="Admin">Admin</option>
+                  {currentUser?.role === 'Super Admin' && <option value="Admin">Admin</option>}
                 </Select>
               )}
             </FormField>
@@ -512,7 +512,7 @@ export const SettingsView: React.FC = () => {
               label="Password"
               required
               className="sm:col-span-2"
-              hint="8+ characters with an uppercase letter, a lowercase letter, a number and a special character (e.g. Kenzo@123)."
+              hint="8+ characters with an uppercase letter, a lowercase letter, a number and a special character."
             >
               {id => (
                 <Input

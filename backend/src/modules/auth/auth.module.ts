@@ -3,7 +3,6 @@ import { PassportModule } from '@nestjs/passport';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
-import { IdentityModule } from '../identity/identity.module';
 import { PasswordService } from './services/password.service';
 import { VerificationService } from './services/verification.service';
 import { EmailService, ResendEmailProvider, SmtpEmailProvider } from './services/email.service';
@@ -13,11 +12,13 @@ import { appConfig } from '../../config/env';
 @Module({
   imports: [
     PassportModule.register({ defaultStrategy: 'jwt' }),
-    JwtModule.register({
-      secret: appConfig.getJwtSecret(),
-      signOptions: { expiresIn: '7d' },
+    // Resolved at runtime (after .env is loaded), never at import time
+    JwtModule.registerAsync({
+      useFactory: () => ({
+        secret: appConfig.getJwtSecret(),
+        signOptions: { expiresIn: '7d' },
+      }),
     }),
-    IdentityModule,
   ],
   controllers: [AuthController],
   providers: [

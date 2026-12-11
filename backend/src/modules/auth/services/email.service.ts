@@ -217,7 +217,7 @@ export class EmailService {
           </p>
         </div>
         <div style="text-align: center; margin-top: 20px; color: #6b7280; font-size: 11px;">
-          Protected by Argon2id / Bcrypt & Google Cloud Identity Enterprise Federation.
+          If you did not request this, you can ignore this email.
         </div>
       </div>
     `;

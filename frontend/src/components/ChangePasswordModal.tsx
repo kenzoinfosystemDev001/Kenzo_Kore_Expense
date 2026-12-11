@@ -25,6 +25,8 @@ export const PasswordToggle: React.FC<{ shown: boolean; onToggle: () => void }> 
 export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const { currentUser, updateUserPassword } = useApp();
 
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -38,6 +40,9 @@ export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const handleClose = useCallback(() => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
     setError('');
     onCloseRef.current();
   }, []);
@@ -48,8 +53,13 @@ export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
     setError('');
     setSuccessMsg('');
 
-    if (!newPassword || newPassword.length < 6) {
-      setError('New password must be at least 6 characters long.');
+    if (!currentPassword) {
+      setError('Please enter your current password.');
+      return;
+    }
+
+    if (!newPassword || newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
       return;
     }
 
@@ -60,12 +70,13 @@ export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
     setLoading(true);
     try {
-      const ok = await updateUserPassword(currentUser.id, newPassword);
+      const result = await updateUserPassword(currentUser.id, newPassword, currentPassword);
       setLoading(false);
 
-      if (ok) {
+      if (result.success) {
         setSuccessMsg('Your password has been updated.');
         confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } });
+        setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
         setTimeout(() => {
@@ -73,7 +84,7 @@ export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
           setSuccessMsg('');
         }, 2000);
       } else {
-        setError('Failed to update password. Please check connection.');
+        setError(result.message || 'Failed to update password.');
       }
     } catch (err) {
       setLoading(false);
@@ -113,7 +124,23 @@ export const ChangePasswordModal: React.FC<Props> = ({ isOpen, onClose }) => {
           </Alert>
         )}
 
-        <FormField label="New password" hint="At least 6 characters." required>
+        <FormField label="Current password" required>
+          {id => (
+            <Input
+              id={id}
+              type={showCurrentPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              required
+              value={currentPassword}
+              onChange={e => setCurrentPassword(e.target.value)}
+              placeholder="Enter your current password"
+              leadingIcon={<Lock />}
+              trailing={<PasswordToggle shown={showCurrentPassword} onToggle={() => setShowCurrentPassword(!showCurrentPassword)} />}
+            />
+          )}
+        </FormField>
+
+        <FormField label="New password" hint="8+ characters with an uppercase letter, a lowercase letter, a number and a special character." required>
           {id => (
             <Input
               id={id}
