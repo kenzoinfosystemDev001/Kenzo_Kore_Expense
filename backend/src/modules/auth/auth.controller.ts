@@ -13,6 +13,7 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  Logger,
   HttpCode,
   HttpStatus,
   Ip,
@@ -22,6 +23,10 @@ import { Throttle } from '@nestjs/throttler';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
 import { SAFE_USER_PROFILE_FIELDS } from '../../common/safe-user';
+import { passwordVersion } from '../../common/password-version';
+
+// bcrypt hash of a random throwaway value: lets unknown emails take as long as real ones at login
+const DUMMY_PASSWORD_HASH = '$2b$12$sGeNA7rXMneO6HgqfvWiPOg28CCVCn5s.FcE6MaFer5tKpUYGywE2';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { Roles } from './decorators/roles.decorator';
@@ -33,6 +38,8 @@ import { EmailService } from './services/email.service';
 
 @Controller('api/v1/auth')
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
@@ -49,7 +56,7 @@ export class AuthController {
    * Enterprise Login Handler
    */
   @Post('login')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto, @Ip() ip: string) {
     const cleanEmail = dto.email.trim().toLowerCase();
@@ -60,12 +67,9 @@ export class AuthController {
     });
 
     // 2. Verify password hash using Bcrypt (same message for unknown email or wrong password)
-    if (!user || !user.passwordHash) {
-      throw new UnauthorizedException('Invalid email or password credentials.');
-    }
-
-    const isMatch = await this.passwordService.comparePassword(dto.password, user.passwordHash);
-    if (!isMatch) {
+    // Always run one bcrypt comparison so response time doesn't reveal whether the email exists
+    const isMatch = await this.passwordService.comparePassword(dto.password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+    if (!user || !user.passwordHash || !isMatch) {
       throw new UnauthorizedException('Invalid email or password credentials.');
     }
 
@@ -81,7 +85,7 @@ export class AuthController {
     });
 
     // 5. Generate signed JWT token
-    const payload = { sub: user.id, email: user.email, role: user.role };
+    const payload = { sub: user.id, email: user.email, role: user.role, pv: passwordVersion(user.passwordHash) };
     const accessToken = this.jwtService.sign(payload);
 
     // 6. Security Audit Log
@@ -125,16 +129,19 @@ export class AuthController {
       where: { email: { equals: cleanEmail, mode: 'insensitive' } },
     });
 
-    if (!user) {
-      // Do not reveal email existence to prevent user enumeration
-      return {
-        success: true,
-        message: `If an account exists for ${cleanEmail}, a verification code has been dispatched.`,
-      };
+    // Same answer, same timing, whether or not the account exists (no user enumeration).
+    // The email is sent in the background; failures and rate limits are only logged.
+    if (user && user.status === 'ACTIVE') {
+      this.verificationService
+        .createChallenge(cleanEmail, 'PASSWORD_RESET')
+        .catch((err) => this.logger.warn(`Password reset code not sent for ${cleanEmail}: ${err?.message || err}`));
     }
 
-    const challenge = await this.verificationService.createChallenge(cleanEmail, 'PASSWORD_RESET');
-    return challenge;
+    return {
+      success: true,
+      message: `If an account exists for ${cleanEmail}, a 6-digit code is on its way. It can take a minute to arrive; check spam too.`,
+      expiresInSeconds: 600,
+    };
   }
 
   @Post('reset-password')
@@ -143,15 +150,24 @@ export class AuthController {
   async resetPassword(@Body() dto: ResetPasswordDto, @Ip() ip: string) {
     const cleanEmail = dto.email.trim().toLowerCase();
 
-    // 1. Verify OTP
+    // 1. Check the new password first, so a rejected password doesn't use up the code
+    this.passwordService.validatePasswordPolicy(dto.newPassword);
+
+    // 2. Verify OTP
     await this.verificationService.verifyChallenge(cleanEmail, dto.otp, 'PASSWORD_RESET');
 
-    // 2. Hash new password
-    const passwordHash = await this.passwordService.hashPassword(dto.newPassword);
+    const user = await this.prisma.user.findFirst({
+      where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      select: { id: true },
+    });
+    if (!user) {
+      throw new BadRequestException('Invalid or expired verification code.');
+    }
 
-    // 3. Update User
+    // 3. Hash and store (this also signs out every existing session)
+    const passwordHash = await this.passwordService.hashPassword(dto.newPassword);
     const updated = await this.prisma.user.update({
-      where: { email: cleanEmail },
+      where: { id: user.id },
       data: { passwordHash },
     });
 
@@ -200,7 +216,16 @@ export class AuthController {
    */
   @Get('users')
   @UseGuards(JwtAuthGuard)
-  async listUsers() {
+  async listUsers(@Req() req: any) {
+    const isAdmin = req.user.role === 'SUPER_ADMIN' || req.user.role === 'ADMIN';
+    if (!isAdmin) {
+      // Employees only need names and photos (e.g. who reviewed their claim), not the full directory
+      return this.prisma.user.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true, role: true, designation: true, avatar: true },
+      });
+    }
     return this.prisma.user.findMany({
       orderBy: { createdAt: 'desc' },
       select: {
@@ -386,9 +411,21 @@ export class AuthController {
       })
       .catch(() => null);
 
+    // The password fingerprint changed, so all older tokens for this user are now invalid.
+    // When you change your own password, this session continues with a fresh token.
     return {
       message: 'Password updated successfully',
       userId: target.id,
+      ...(isSelf
+        ? {
+            accessToken: this.jwtService.sign({
+              sub: target.id,
+              email: target.email,
+              role: target.role,
+              pv: passwordVersion(passwordHash),
+            }),
+          }
+        : {}),
     };
   }
 

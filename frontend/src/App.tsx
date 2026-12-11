@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
-import { DashboardView } from './components/DashboardView';
-import { ExpenseListView } from './components/ExpenseListView';
-import { CreateExpenseView } from './components/CreateExpenseView';
-import { ApprovalQueueView } from './components/ApprovalQueueView';
-import { AnalyticsView } from './components/AnalyticsView';
-import { SettingsView } from './components/SettingsView';
 import { ApprovedExpenseModal } from './components/ApprovedExpenseModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { AuthView } from './components/AuthView';
 import { KenzoLogo } from './components/KenzoLogo';
 import { Spinner } from './components/ui';
+
+// Each screen is its own download, so signing in doesn't load charts, exports etc. up front
+const DashboardView = lazy(() => import('./components/DashboardView').then(m => ({ default: m.DashboardView })));
+const ExpenseListView = lazy(() => import('./components/ExpenseListView').then(m => ({ default: m.ExpenseListView })));
+const CreateExpenseView = lazy(() => import('./components/CreateExpenseView').then(m => ({ default: m.CreateExpenseView })));
+const ApprovalQueueView = lazy(() => import('./components/ApprovalQueueView').then(m => ({ default: m.ApprovalQueueView })));
+const AnalyticsView = lazy(() => import('./components/AnalyticsView').then(m => ({ default: m.AnalyticsView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 
 const ADMIN_ONLY_TABS = ['approvals', 'analytics', 'settings'];
 
@@ -95,7 +97,16 @@ function App() {
       <div id="app-scroll" className="relative flex h-screen min-w-0 flex-1 flex-col overflow-y-auto">
         <Header onMenuClick={() => setMobileOpen(true)} />
         <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 focus:outline-none">
-          {renderActiveView()}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 py-24 text-sm text-muted">
+                <Spinner className="w-4 h-4" />
+                Loading…
+              </div>
+            }
+          >
+            {renderActiveView()}
+          </Suspense>
         </main>
       </div>
     </div>

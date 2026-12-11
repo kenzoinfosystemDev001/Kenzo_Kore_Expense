@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isSafeFileUrl } from '../api/client';
 import { createPortal } from 'react-dom';
 import { X, ZoomIn, ZoomOut, RotateCw, Maximize2, Download, Loader2, ExternalLink } from 'lucide-react';
 import { downloadFileAutomatically } from '../utils/downloadHelper';
@@ -43,6 +44,12 @@ export const ReceiptViewer: React.FC<ReceiptViewerProps> = ({ url, title = 'Rece
 
     const resolve = async () => {
       try {
+        // Refuse anything that isn't a file link the app produced (e.g. javascript: links)
+        if (!isSafeFileUrl(url)) {
+          setKind('image');
+          setSrc('');
+          return;
+        }
         if (url.startsWith('data:')) {
           const pdf = url.startsWith('data:application/pdf');
           setKind(pdf ? 'pdf' : 'image');

@@ -73,7 +73,9 @@ const HEADERS = ['Date', 'Employee', 'Title', 'Merchant', 'Category', 'Amount (I
 // CSV
 // ---------------------------------------------------------------------------
 const csvCell = (value: string | number) => {
-  const s = String(value ?? '');
+  let s = String(value ?? '');
+  // Text typed by employees that starts like a formula (=, +, -, @) would run in Excel: neutralise it
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(s) && !/^-?[\d,]+(\.\d+)?$/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

@@ -1,8 +1,11 @@
+import { isSafeFileUrl } from '../api/client';
+
 /**
  * Triggers an immediate, automatic browser file download for PDFs, images, data URLs, blobs, or Cloudinary/R2 remote URLs.
  */
 export const downloadFileAutomatically = async (url: string, filename: string) => {
-  if (!url) return;
+  // Only links the app produces: a crafted javascript: link must never be clicked
+  if (!isSafeFileUrl(url)) return;
 
   // Infer extension if not provided
   let extension = '';

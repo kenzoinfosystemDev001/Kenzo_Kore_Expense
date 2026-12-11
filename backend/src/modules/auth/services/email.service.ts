@@ -130,7 +130,6 @@ export class SmtpEmailProvider implements IEmailProvider {
         auth: { user, pass },
         tls: {
           minVersion: 'TLSv1.2',
-          rejectUnauthorized: false,
         },
         connectionTimeout: 10000,
         greetingTimeout: 10000,

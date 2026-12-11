@@ -3,12 +3,15 @@ import { PrismaService } from '../../../database/prisma.service';
 import * as crypto from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { EmailService } from './email.service';
+import { appConfig } from '../../../config/env';
 
 @Injectable()
 export class VerificationService {
   private readonly logger = new Logger(VerificationService.name);
   private readonly OTP_EXPIRY_MINUTES = 10;
   private readonly MAX_ATTEMPTS = 5;
+  private readonly RESEND_COOLDOWN_SECONDS = 60;
+  private readonly MAX_CODES_PER_HOUR = 5;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -17,10 +20,11 @@ export class VerificationService {
   ) {}
 
   /**
-   * Compute deterministic SHA-256 hash for secure token/OTP lookup and comparison
+   * Keyed hash (HMAC) of the code: a plain SHA-256 of a 6-digit number can be reversed instantly
+   * by anyone who reads the database; without the server secret this one cannot.
    */
   private hashOtp(otp: string): string {
-    return crypto.createHash('sha256').update(otp.trim()).digest('hex');
+    return crypto.createHmac('sha256', appConfig.getJwtSecret()).update(`otp:${otp.trim()}`).digest('hex');
   }
 
   /**
@@ -30,18 +34,25 @@ export class VerificationService {
   async createChallenge(email: string, purpose: 'ACTIVATION' | 'PASSWORD_RESET'): Promise<{ success: boolean; message: string; expiresInSeconds: number }> {
     const cleanEmail = email.trim().toLowerCase();
 
-    // 1. Rate limiting: 5-second cooldown to prevent double clicks while allowing retries
+    // 1. Rate limiting: one code per minute and a few per hour, so nobody can flood an inbox
     const recentChallenge = await this.prisma.verificationChallenge.findFirst({
       where: {
         email: cleanEmail,
         purpose,
-        createdAt: { gte: new Date(Date.now() - 5 * 1000) }
+        createdAt: { gte: new Date(Date.now() - this.RESEND_COOLDOWN_SECONDS * 1000) }
       },
       orderBy: { createdAt: 'desc' }
     });
 
     if (recentChallenge) {
-      throw new BadRequestException('Please wait a few seconds before requesting another verification code.');
+      throw new BadRequestException('Please wait a minute before requesting another verification code.');
+    }
+
+    const codesLastHour = await this.prisma.verificationChallenge.count({
+      where: { email: cleanEmail, purpose, createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) } },
+    });
+    if (codesLastHour >= this.MAX_CODES_PER_HOUR) {
+      throw new BadRequestException('Too many verification codes requested. Please try again in an hour.');
     }
 
     // 2. Invalidate previous unused challenges for this email and purpose
@@ -57,7 +68,7 @@ export class VerificationService {
     });
 
     // 3. Generate cryptographically secure 6-digit OTP
-    const rawOtp = crypto.randomInt(100000, 999999).toString();
+    const rawOtp = crypto.randomInt(100000, 1000000).toString();
     const codeHash = this.hashOtp(rawOtp);
     const expiresAt = new Date(Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000);
 
@@ -138,8 +149,10 @@ export class VerificationService {
       throw new BadRequestException('Maximum verification attempts exceeded. Please request a new code.');
     }
 
-    // Verify hash
-    if (challenge.codeHash !== submittedHash) {
+    // Verify hash (constant-time comparison)
+    const a = Buffer.from(challenge.codeHash, 'hex');
+    const b = Buffer.from(submittedHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       await this.prisma.verificationChallenge.update({
         where: { id: challenge.id },
         data: { attempts: { increment: 1 } }
@@ -168,20 +181,5 @@ export class VerificationService {
       valid: true,
       token,
     };
-  }
-
-  /**
-   * Validate a short-lived verification token before allowing password creation
-   */
-  validateStageToken(token: string, email: string, expectedPurpose: 'ACTIVATION' | 'PASSWORD_RESET'): boolean {
-    try {
-      const decoded: any = this.jwtService.verify(token);
-      if (!decoded || decoded.sub !== email.trim().toLowerCase()) {
-        return false;
-      }
-      return decoded.purpose === `STAGE_${expectedPurpose}_VERIFIED`;
-    } catch {
-      return false;
-    }
   }
 }
