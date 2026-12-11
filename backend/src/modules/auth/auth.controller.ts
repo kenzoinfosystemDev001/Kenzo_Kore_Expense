@@ -12,6 +12,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
   HttpCode,
   HttpStatus,
   Ip,
@@ -20,10 +21,10 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
+import { SAFE_USER_PROFILE_FIELDS } from '../../common/safe-user';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { Roles } from './decorators/roles.decorator';
-import { IdentityService } from '../identity/identity.service';
 import { PasswordService } from './services/password.service';
 import { VerificationService } from './services/verification.service';
 import { LoginDto } from './dto/login.dto';
@@ -35,7 +36,6 @@ export class AuthController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
-    private readonly identityService: IdentityService,
     private readonly passwordService: PasswordService,
     private readonly verificationService: VerificationService,
     private readonly emailService: EmailService,
@@ -219,28 +219,60 @@ export class AuthController {
     });
   }
 
+  // ==========================================
+  // USER ADMINISTRATION
+  // Rule: you can always manage yourself; a SUPER_ADMIN can manage anyone;
+  // an ADMIN can manage EMPLOYEEs only. Nobody can escalate above their own role.
+  // ==========================================
+
+  private canManage(actor: { id: string; role: string }, target: { id: string; role: string }): boolean {
+    if (actor.id === target.id) return true;
+    if (actor.role === 'SUPER_ADMIN') return true;
+    if (actor.role === 'ADMIN') return target.role === 'EMPLOYEE';
+    return false;
+  }
+
+  private toDisplayRole(role: string) {
+    return role === 'SUPER_ADMIN' ? 'Super Admin' : role === 'ADMIN' ? 'Admin' : 'Employee';
+  }
+
   /**
-   * Register a new employee (Admin/SuperAdmin endpoint)
-   * Creates an immediately ACTIVE user in PostgreSQL with password and zero OTP/activation required
+   * Register a new employee (Admin/SuperAdmin endpoint).
+   * Creates a new ACTIVE account. It never modifies an existing account.
    */
   @Post('register')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('SUPER_ADMIN', 'ADMIN')
-  async registerEmployee(@Body() body: any) {
-    if (!body.email || !body.name) {
+  async registerEmployee(@Body() body: any, @Req() req: any) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!name || !cleanEmail) {
       throw new BadRequestException('Employee name and email address are required.');
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new BadRequestException('Please provide a valid email address.');
+    }
 
-    const cleanEmail = body.email.trim().toLowerCase();
-    const normalizedRole = (body.role || '').toUpperCase().includes('SUPER')
-      ? 'SUPER_ADMIN'
-      : (body.role || '').toUpperCase().includes('ADMIN')
-      ? 'ADMIN'
-      : 'EMPLOYEE';
+    const requestedRole = String(body.role || '').toUpperCase();
+    const role = requestedRole.includes('SUPER') ? 'SUPER_ADMIN' : requestedRole.includes('ADMIN') ? 'ADMIN' : 'EMPLOYEE';
+    if (role !== 'EMPLOYEE' && req.user.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only a Super Admin can create Admin or Super Admin accounts.');
+    }
 
-    // Validate & hash the initial password FIRST, so a weak password never leaves half-created records
-    const rawPassword = body.password && body.password.trim().length >= 4 ? body.password.trim() : 'Kenzo@2026';
-    const passwordHash = await this.passwordService.hashPassword(rawPassword);
+    // Register must never overwrite an existing account (password, role or status)
+    const existing = await this.prisma.user.findFirst({
+      where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException('An account with this email already exists.');
+    }
+
+    // A password is required; hashPassword enforces the password policy
+    if (typeof body.password !== 'string' || !body.password.trim()) {
+      throw new BadRequestException('A password is required for the new account.');
+    }
+    const passwordHash = await this.passwordService.hashPassword(body.password.trim());
 
     // Resolve Department & Cost Center safely
     let defaultDept = await this.prisma.department.findFirst();
@@ -256,140 +288,112 @@ export class AuthController {
       });
     }
 
-    // Upsert EmployeeIdentity
-    const identity = await this.prisma.employeeIdentity.upsert({
-      where: { primaryEmail: cleanEmail },
-      update: {
-        displayName: body.name,
-        jobTitle: body.designation || 'Corporate Staff',
-        department: defaultDept.name,
-        costCenter: defaultCostCenter.name,
-        status: 'ACTIVE',
-      },
-      create: {
-        externalDirectoryId: `reg_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-        primaryEmail: cleanEmail,
-        displayName: body.name,
-        firstName: body.name.split(' ')[0] || 'Employee',
-        lastName: body.name.split(' ').slice(1).join(' ') || '',
-        jobTitle: body.designation || 'Corporate Staff',
-        department: defaultDept.name,
-        costCenter: defaultCostCenter.name,
-        status: 'ACTIVE',
-        source: 'MANUAL_SYNC',
-      },
-    });
-
-    const activatedAt = new Date();
-    const emailVerifiedAt = new Date();
-
-    // Create / Update user in PostgreSQL database as immediately ACTIVE
-    const user = await this.prisma.user.upsert({
-      where: { email: cleanEmail },
-      update: {
-        name: body.name,
-        designation: body.designation || 'Corporate Staff',
-        role: normalizedRole,
-        avatar: body.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80',
-        employeeIdentityId: identity.id,
-        passwordHash,
-        status: 'ACTIVE',
-        activatedAt,
-        emailVerifiedAt,
-      },
-      create: {
+    const now = new Date();
+    const user = await this.prisma.user.create({
+      data: {
         email: cleanEmail,
-        name: body.name,
-        designation: body.designation || 'Corporate Staff',
-        role: normalizedRole,
-        avatar: body.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80',
+        name,
+        designation: (typeof body.designation === 'string' && body.designation.trim()) || 'Corporate Staff',
+        role,
+        avatar:
+          (typeof body.avatar === 'string' && body.avatar.trim()) ||
+          'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80',
         status: 'ACTIVE',
         passwordHash,
-        activatedAt,
-        emailVerifiedAt,
+        activatedAt: now,
+        emailVerifiedAt: now,
         departmentId: defaultDept.id,
         costCenterId: defaultCostCenter.id,
-        employeeIdentityId: identity.id,
       },
+      select: SAFE_USER_PROFILE_FIELDS,
     });
 
     return {
-      message: `Employee ${user.name} successfully created with active credentials. They can log in directly with their email and password.`,
+      message: `Employee ${user.name} successfully created. They can sign in with their email and password.`,
       user: {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role === 'SUPER_ADMIN' ? 'Super Admin' : user.role === 'ADMIN' ? 'Admin' : 'Employee',
+        role: this.toDisplayRole(user.role),
         designation: user.designation,
         status: user.status,
-        joiningDate: user.joiningDate ? user.joiningDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
+        joiningDate: (user.joiningDate || now).toISOString().split('T')[0],
         avatar: user.avatar,
       },
     };
   }
 
   /**
-   * Check Directory Sync and Integration Health
-   */
-  @Get('directory-status')
-  async getDirectoryStatus() {
-    return this.identityService.getDirectoryStatus();
-  }
-
-  /**
-   * Check Email Delivery Subsystem Health
+   * Check Email Delivery Subsystem Health (admins only: reveals provider configuration)
    */
   @Get('email-health')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN', 'ADMIN')
   async getEmailHealth() {
     return this.emailService.checkHealth();
   }
 
   /**
-   * Change password endpoint for logged-in user
+   * Change a password.
+   * - Your own password: requires your current password.
+   * - Someone else's: only if you are allowed to manage them (see canManage).
    */
   @Put('users/:id/password')
   @UseGuards(JwtAuthGuard)
-  async changePassword(@Param('id') id: string, @Body() body: { password: string }, @Req() req: any) {
-    if (!body.password || body.password.length < 6) {
-      throw new BadRequestException('Password must be at least 6 characters long.');
+  async changePassword(
+    @Param('id') id: string,
+    @Body() body: { password?: string; currentPassword?: string },
+    @Req() req: any,
+  ) {
+    const target = await this.prisma.user.findUnique({ where: { id } });
+    if (!target) {
+      throw new NotFoundException('User not found');
+    }
+    if (!this.canManage(req.user, target)) {
+      throw new ForbiddenException('You are not authorized to change this user\'s password.');
     }
 
-    // Resolve target user: match parameter ID, or fallback to JWT user ID / email
-    let user = await this.prisma.user.findFirst({
-      where: {
-        OR: [
-          { id: id },
-          { id: req.user.id },
-          { email: req.user.email },
-        ],
-      },
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found in system database');
+    const isSelf = target.id === req.user.id;
+    if (isSelf) {
+      const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      const valid = !!current && !!target.passwordHash && (await this.passwordService.comparePassword(current, target.passwordHash));
+      if (!valid) {
+        throw new BadRequestException('Your current password is incorrect.');
+      }
     }
 
-    const isSelf = user.id === req.user.id || user.email.toLowerCase() === req.user.email?.toLowerCase();
-    const isAdmin = req.user.role === 'SUPER_ADMIN' || req.user.role === 'ADMIN';
-
-    if (!isSelf && !isAdmin) {
-      throw new ForbiddenException('You are not authorized to modify another user credentials.');
+    if (typeof body.password !== 'string' || !body.password) {
+      throw new BadRequestException('A new password is required.');
     }
-
+    if (isSelf && body.currentPassword === body.password) {
+      throw new BadRequestException('The new password must be different from your current password.');
+    }
+    // hashPassword enforces the password policy (length and character mix)
     const passwordHash = await this.passwordService.hashPassword(body.password);
     await this.prisma.user.update({
-      where: { id: user.id },
+      where: { id: target.id },
       data: { passwordHash },
     });
 
+    await this.prisma.auditLog
+      .create({
+        data: {
+          userId: req.user.id,
+          action: isSelf ? 'PASSWORD_CHANGED' : 'PASSWORD_RESET_BY_ADMIN',
+          details: isSelf ? 'User changed their own password.' : `Password reset for user ${target.email}.`,
+          ipAddress: req.ip || '',
+        },
+      })
+      .catch(() => null);
+
     return {
       message: 'Password updated successfully',
-      userId: user.id,
+      userId: target.id,
     };
   }
 
   /**
-   * Update profile/avatar for user
+   * Update profile fields (name, designation, avatar) for yourself or a user you can manage.
    */
   @Put('users/:id')
   @UseGuards(JwtAuthGuard)
@@ -398,35 +402,22 @@ export class AuthController {
     @Body() body: { name?: string; email?: string; designation?: string; avatar?: string },
     @Req() req: any,
   ) {
-    // Resolve target user: match parameter ID, or fallback to JWT user ID / email
-    let user = await this.prisma.user.findFirst({
-      where: {
-        OR: [
-          { id: id },
-          { id: req.user.id },
-          { email: req.user.email },
-        ],
-      },
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found in system database');
+    const target = await this.prisma.user.findUnique({ where: { id }, select: { id: true, role: true } });
+    if (!target) {
+      throw new NotFoundException('User not found');
     }
-
-    const isSelf = user.id === req.user.id || user.email.toLowerCase() === req.user.email?.toLowerCase();
-    const isAdmin = req.user.role === 'SUPER_ADMIN' || req.user.role === 'ADMIN';
-
-    if (!isSelf && !isAdmin) {
-      throw new ForbiddenException('You are not authorized to modify another user profile.');
+    if (!this.canManage(req.user, target)) {
+      throw new ForbiddenException('You are not authorized to modify this user\'s profile.');
     }
 
     const updated = await this.prisma.user.update({
-      where: { id: user.id },
+      where: { id: target.id },
       data: {
-        ...(body.name ? { name: body.name } : {}),
-        ...(body.designation ? { designation: body.designation } : {}),
-        ...(body.avatar ? { avatar: body.avatar } : {}),
+        ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+        ...(typeof body.designation === 'string' && body.designation.trim() ? { designation: body.designation.trim() } : {}),
+        ...(typeof body.avatar === 'string' && body.avatar.trim() ? { avatar: body.avatar.trim() } : {}),
       },
+      select: SAFE_USER_PROFILE_FIELDS,
     });
 
     return {
@@ -436,63 +427,54 @@ export class AuthController {
   }
 
   /**
-   * Delete employee (Admin/SuperAdmin only)
-   * Cascade deletes all user claims, approvals and sessions
+   * Delete employee (Admin/SuperAdmin only).
+   * You cannot delete yourself, and an Admin can only delete Employees.
    */
   @Delete('users/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('SUPER_ADMIN', 'ADMIN')
-  async deleteUser(@Param('id') id: string) {
+  async deleteUser(@Param('id') id: string, @Req() req: any) {
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) {
       throw new NotFoundException('User not found in system ledger');
     }
+    if (user.id === req.user.id) {
+      throw new ForbiddenException('You cannot delete your own account.');
+    }
+    if (!this.canManage(req.user, user)) {
+      throw new ForbiddenException('Only a Super Admin can delete Admin or Super Admin accounts.');
+    }
 
     const cleanEmail = user.email.toLowerCase().trim();
-
-    // 1. Unlink any subordinate employees whose manager is this user
-    await this.prisma.user.updateMany({
-      where: { managerId: id },
-      data: { managerId: null },
-    });
-
-    // 2. Fetch all expenses belonging to this employee
     const userExpenses = await this.prisma.expense.findMany({
       where: { employeeId: id },
       select: { id: true },
     });
     const expenseIds = userExpenses.map((e) => e.id);
 
-    // 3. Delete all related expense items, approvals, reimbursements, tags and the expenses
-    if (expenseIds.length > 0) {
-      await this.prisma.expenseItem.deleteMany({ where: { expenseId: { in: expenseIds } } });
-      await this.prisma.expenseApproval.deleteMany({ where: { expenseId: { in: expenseIds } } });
-      await this.prisma.reimbursement.deleteMany({ where: { expenseId: { in: expenseIds } } });
-      await this.prisma.expenseTag.deleteMany({ where: { expenseId: { in: expenseIds } } });
-      await this.prisma.expense.deleteMany({ where: { id: { in: expenseIds } } });
-    }
-
-    // 4. Delete approvals where this user was the approver
-    await this.prisma.expenseApproval.deleteMany({ where: { approverId: id } });
-
-    // 5. Delete audit logs, notifications, user sessions, and challenges
-    await this.prisma.auditLog.deleteMany({ where: { userId: id } });
-    await this.prisma.notification.deleteMany({ where: { userId: id } });
-    await this.prisma.userSession.deleteMany({ where: { userId: id } }).catch(() => null);
-    await this.prisma.verificationChallenge.deleteMany({ where: { email: cleanEmail } });
-
-    // 6. Delete the User record from PostgreSQL
-    const deleted = await this.prisma.user.delete({
-      where: { id },
-    });
-
-    // 7. Remove mirror EmployeeIdentity record
-    await this.prisma.employeeIdentity.deleteMany({
-      where: { primaryEmail: cleanEmail },
-    }).catch(() => null);
+    // All-or-nothing: a failure part-way must not leave half-deleted records
+    await this.prisma.$transaction([
+      // Unlink any subordinate employees whose manager is this user
+      this.prisma.user.updateMany({ where: { managerId: id }, data: { managerId: null } }),
+      // The user's own claims and everything attached to them
+      this.prisma.expenseItem.deleteMany({ where: { expenseId: { in: expenseIds } } }),
+      this.prisma.expenseApproval.deleteMany({ where: { expenseId: { in: expenseIds } } }),
+      this.prisma.reimbursement.deleteMany({ where: { expenseId: { in: expenseIds } } }),
+      this.prisma.expenseTag.deleteMany({ where: { expenseId: { in: expenseIds } } }),
+      this.prisma.expense.deleteMany({ where: { id: { in: expenseIds } } }),
+      // Approvals this user made on other people's claims (required by the foreign key)
+      this.prisma.expenseApproval.deleteMany({ where: { approverId: id } }),
+      this.prisma.auditLog.deleteMany({ where: { userId: id } }),
+      this.prisma.notification.deleteMany({ where: { userId: id } }),
+      this.prisma.userSession.deleteMany({ where: { userId: id } }),
+      this.prisma.verificationChallenge.deleteMany({ where: { email: cleanEmail } }),
+      this.prisma.user.delete({ where: { id } }),
+      // Legacy directory mirror record, if one exists
+      this.prisma.employeeIdentity.deleteMany({ where: { primaryEmail: cleanEmail } }),
+    ]);
 
     return {
-      message: `Employee ${deleted.name} (${cleanEmail}) completely deleted from database.`,
+      message: `Employee ${user.name} (${cleanEmail}) completely deleted from database.`,
     };
   }
 }

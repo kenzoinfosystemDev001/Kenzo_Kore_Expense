@@ -22,7 +22,7 @@ export class GoogleDocumentAiProvider implements IOcrProvider {
     try {
       const endpoint = `https://${location}-documentai.googleapis.com/v1/projects/${projectId}/locations/${location}/processors/${processorId}:process`;
       const base64Content = file.buffer.toString('base64');
-      const apiKey = process.env.GOOGLE_DOCUMENT_AI_API_KEY || process.env.GOOGLE_SCIM_API_KEY;
+      const apiKey = process.env.GOOGLE_DOCUMENT_AI_API_KEY;
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',

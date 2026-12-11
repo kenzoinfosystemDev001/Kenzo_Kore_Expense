@@ -72,7 +72,8 @@ export class VerificationService {
       }
     });
 
-    this.logger.log(`[VerificationService] OTP created for email: ${cleanEmail} -> Code: [${rawOtp}]`);
+    // Never log the code itself: anyone with log access could use it to reset the password
+    this.logger.log(`[VerificationService] OTP created for email: ${cleanEmail}`);
 
     // 4. Dispatch Email via Active Provider (Resend HTTPS :443)
     const emailDelivered = await this.emailService.sendVerificationOtp(cleanEmail, rawOtp, purpose);

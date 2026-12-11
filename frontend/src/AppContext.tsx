@@ -20,10 +20,9 @@ interface AppContextProps {
   // Password Recovery Methods
   forgotPassword: (email: string) => Promise<{ success: boolean; message: string }>;
   resetPassword: (email: string, otp: string, newPassword: string) => Promise<{ success: boolean; message: string }>;
-  fetchDirectoryStatus: () => Promise<any>;
   addUser: (userData: { name: string; email: string; password?: string; role?: string; designation?: string; departmentId?: string; avatar?: string }) => Promise<{ success: boolean; message?: string; user?: any }>;
   deleteUser: (userId: string) => Promise<{ success: boolean; message?: string }>;
-  updateUserPassword: (userId: string, newPassword: string) => Promise<boolean>;
+  updateUserPassword: (userId: string, newPassword: string, currentPassword?: string) => Promise<{ success: boolean; message?: string }>;
   updateUserAvatar: (userId: string, avatarUrl: string) => Promise<boolean>;
   uploadAvatarImage: (file: File) => Promise<string>;
   createExpense: (expenseData: {
@@ -396,18 +395,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const fetchDirectoryStatus = async () => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/directory-status`);
-      if (res.ok) {
-        return await res.json();
-      }
-    } catch (err) {
-      console.error('Failed to fetch directory status:', err);
-    }
-    return null;
-  };
-
   const addUser = async (userData: {
     name: string;
     email: string;
@@ -428,7 +415,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         body: JSON.stringify({
           name: userData.name,
           email: userData.email,
-          password: userData.password && userData.password.trim() ? userData.password.trim() : 'Kenzo@2026',
+          password: userData.password ? userData.password.trim() : '',
           role: userData.role || 'Employee',
           designation: userData.designation || 'Corporate Staff',
           departmentId: userData.departmentId,
@@ -479,28 +466,36 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const updateUserPassword = async (userId: string, newPassword: string): Promise<boolean> => {
+  const updateUserPassword = async (
+    userId: string,
+    newPassword: string,
+    currentPassword?: string,
+  ): Promise<{ success: boolean; message?: string }> => {
     try {
       const token = localStorage.getItem('kenzo_kore_jwt');
-      // If userId is 'emp_1' and currentUser has a real id, prefer currentUser.id
-      const targetId = (currentUser && currentUser.id && currentUser.id !== 'emp_1') ? currentUser.id : userId;
-      const res = await fetch(`${API_BASE_URL}/auth/users/${targetId}/password`, {
+      const res = await fetch(`${API_BASE_URL}/auth/users/${userId}/password`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ password: newPassword })
+        body: JSON.stringify({ password: newPassword, ...(currentPassword !== undefined ? { currentPassword } : {}) })
       });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        expireSession();
+        return { success: false, message: 'Your session has expired. Please sign in again.' };
+      }
       if (res.ok) {
         addAuditLog('USER_PASSWORD_UPDATED', `Updated security credentials for user ID ${userId}`);
-        await refreshData();
-        return true;
+        return { success: true, message: data.message };
       }
+      const msg = Array.isArray(data.message) ? data.message[0] : data.message;
+      return { success: false, message: msg || 'Failed to update password.' };
     } catch (err) {
       console.error('Update password error: ', err);
+      return { success: false, message: 'Network error while updating password.' };
     }
-    return false;
   };
 
   const uploadAvatarImage = async (file: File): Promise<string> => {
@@ -576,8 +571,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateUserAvatar = async (userId: string, avatarUrl: string): Promise<boolean> => {
     try {
       const token = localStorage.getItem('kenzo_kore_jwt');
-      const targetId = (currentUser && currentUser.id && currentUser.id !== 'emp_1') ? currentUser.id : userId;
-      const res = await fetch(`${API_BASE_URL}/auth/users/${targetId}`, {
+      const res = await fetch(`${API_BASE_URL}/auth/users/${userId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -587,8 +581,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       if (res.ok) {
         addAuditLog('USER_AVATAR_UPDATED', `Updated profile picture for user ID ${userId}`);
-        setCurrentUser(prev => prev ? { ...prev, avatar: avatarUrl } : null);
-        setUserList(prev => prev.map(u => (u.id === userId || (currentUser && u.id === currentUser.id)) ? { ...u, avatar: avatarUrl } : u));
+        setCurrentUser(prev => (prev && prev.id === userId ? { ...prev, avatar: avatarUrl } : prev));
+        setUserList(prev => prev.map(u => (u.id === userId ? { ...u, avatar: avatarUrl } : u)));
         notifyRealtimeSync();
         await refreshData();
         return true;
@@ -778,7 +772,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         logout,
         forgotPassword,
         resetPassword,
-        fetchDirectoryStatus,
         addUser,
         deleteUser,
         updateUserPassword,
