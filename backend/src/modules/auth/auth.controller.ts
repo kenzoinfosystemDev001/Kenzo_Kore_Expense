@@ -24,6 +24,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../database/prisma.service';
 import { SAFE_USER_PROFILE_FIELDS } from '../../common/safe-user';
 import { passwordVersion } from '../../common/password-version';
+import { LOGIN_ID_RULE, isValidLoginId, normalizeLoginId } from '../../common/login-id';
 
 // bcrypt hash of a random throwaway value: lets unknown emails take as long as real ones at login
 const DUMMY_PASSWORD_HASH = '$2b$12$sGeNA7rXMneO6HgqfvWiPOg28CCVCn5s.FcE6MaFer5tKpUYGywE2';
@@ -70,7 +71,7 @@ export class AuthController {
     // Always run one bcrypt comparison so response time doesn't reveal whether the email exists
     const isMatch = await this.passwordService.comparePassword(dto.password, user?.passwordHash || DUMMY_PASSWORD_HASH);
     if (!user || !user.passwordHash || !isMatch) {
-      throw new UnauthorizedException('Invalid email or password credentials.');
+      throw new UnauthorizedException('Invalid username, email or password.');
     }
 
     // 3. Verify account is active in the application (admin can suspend/deactivate)
@@ -270,12 +271,13 @@ export class AuthController {
   @Roles('SUPER_ADMIN', 'ADMIN')
   async registerEmployee(@Body() body: any, @Req() req: any) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    // The sign-in ID can be an email address or a plain username (e.g. "sujalkumar")
+    const cleanEmail = normalizeLoginId(body.email);
     if (!name || !cleanEmail) {
-      throw new BadRequestException('Employee name and email address are required.');
+      throw new BadRequestException('Employee name and username or email are required.');
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      throw new BadRequestException('Please provide a valid email address.');
+    if (!isValidLoginId(cleanEmail)) {
+      throw new BadRequestException(LOGIN_ID_RULE);
     }
 
     const requestedRole = String(body.role || '').toUpperCase();
@@ -290,7 +292,7 @@ export class AuthController {
       select: { id: true },
     });
     if (existing) {
-      throw new ConflictException('An account with this email already exists.');
+      throw new ConflictException('An account with this username or email already exists.');
     }
 
     // A password is required; hashPassword enforces the password policy
@@ -334,7 +336,7 @@ export class AuthController {
     });
 
     return {
-      message: `Employee ${user.name} successfully created. They can sign in with their email and password.`,
+      message: `Employee ${user.name} successfully created. They can sign in with their username or email and password.`,
       user: {
         id: user.id,
         name: user.name,

@@ -33,6 +33,11 @@ const ALL_CATEGORIES: ExpenseCategory[] = [
   'Client Meeting', 'Project Expense', 'Courier', 'Printing', 'Office Rent', 'Maintenance', 'Other',
 ];
 
+// Sign-in ID: an email address, or a simple username like "sujalkumar" (same rule as the server)
+const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{2,49}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const isValidLoginId = (value: string) => USERNAME_PATTERN.test(value) || (value.length <= 254 && EMAIL_PATTERN.test(value));
+
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&h=150&q=80';
 
 type SettingsTab = 'employees' | 'categories' | 'profile';
@@ -122,15 +127,24 @@ export const SettingsView: React.FC = () => {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    if (!name || !email || !designation || !password) {
-      setFormError('Please fill in name, email, designation and password.');
+    const loginId = email.trim().toLowerCase();
+    if (!name.trim() || !loginId || !designation.trim() || !password) {
+      setFormError('Please fill in name, username or email, designation and password.');
+      return;
+    }
+    if (!isValidLoginId(loginId)) {
+      setFormError(
+        /\s/.test(loginId)
+          ? 'Usernames cannot contain spaces. Try something like ' + (loginId.replace(/\s+/g, '') || 'sujalkumar') + '.'
+          : 'Use an email address, or a username of 3 to 50 letters or numbers (dot, underscore and hyphen are allowed), e.g. sujalkumar.',
+      );
       return;
     }
     setSubmitting(true);
     try {
       const res = await addUser({
         name,
-        email,
+        email: loginId,
         password,
         role,
         designation,
@@ -358,7 +372,7 @@ export const SettingsView: React.FC = () => {
         <Card className="overflow-hidden">
           <CardHeader
             title="Employee directory"
-            description={`${users.length} account${users.length === 1 ? '' : 's'}. Employees can sign in with the email and password you set.`}
+            description={`${users.length} account${users.length === 1 ? '' : 's'}. Employees sign in with the username or email and password you set.`}
             actions={
               <div className="w-64 max-w-full">
                 <Input
@@ -494,8 +508,21 @@ export const SettingsView: React.FC = () => {
             <FormField label="Full name" required>
               {id => <Input id={id} value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Priya Sharma" required autoComplete="off" />}
             </FormField>
-            <FormField label="Work email" required>
-              {id => <Input id={id} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@kenzoinfosystems.com" required autoComplete="off" />}
+            <FormField label="Username or email" required hint="Used to sign in, e.g. sujalkumar or name@company.com">
+              {id => (
+                <Input
+                  id={id}
+                  type="text"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="e.g. sujalkumar"
+                  required
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              )}
             </FormField>
             <FormField label="Designation" required>
               {id => <Input id={id} value={designation} onChange={e => setDesignation(e.target.value)} placeholder="e.g. Software Engineer" required />}

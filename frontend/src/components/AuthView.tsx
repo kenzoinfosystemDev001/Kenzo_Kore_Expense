@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../AppContext';
 import { KenzoLogo } from './KenzoLogo';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
-import { Mail, Lock, Eye, EyeOff, Receipt, CheckSquare, FileBarChart } from 'lucide-react';
+import { UserRound, Lock, Eye, EyeOff, Receipt, CheckSquare, FileBarChart } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Alert, Button, FormField, Input, Label } from './ui';
 
@@ -37,7 +37,7 @@ export const AuthView: React.FC = () => {
           origin: { y: 0.6 }
         });
       } else {
-        setLoginError(res.message || 'Invalid email or password.');
+        setLoginError(res.message || 'Invalid username, email or password.');
       }
     } catch {
       setLoginLoading(false);
@@ -94,7 +94,7 @@ export const AuthView: React.FC = () => {
 
           <div className="rounded-xl border border-line bg-white p-6 shadow-card sm:p-8 lg:border-0 lg:p-0 lg:shadow-none">
             <h2 className="text-xl font-semibold tracking-tight text-ink">Sign in</h2>
-            <p className="mt-1 text-sm text-muted">Use your company email and password.</p>
+            <p className="mt-1 text-sm text-muted">Use your username or company email and password.</p>
 
             {loginError && (
               <Alert tone="danger" className="mt-5">
@@ -103,16 +103,19 @@ export const AuthView: React.FC = () => {
             )}
 
             <form onSubmit={handleLoginSubmit} className="mt-6 space-y-4" noValidate={false}>
-              <FormField label="Email">
+              <FormField label="Username or email">
                 {id => (
                   <Input
                     id={id}
-                    type="email"
-                    autoComplete="email"
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={loginEmail}
                     onChange={e => setLoginEmail(e.target.value)}
-                    placeholder="name@company.com"
-                    leadingIcon={<Mail />}
+                    placeholder="e.g. sujalkumar or name@company.com"
+                    leadingIcon={<UserRound />}
                     className="h-10"
                     required
                   />

@@ -1,8 +1,10 @@
-import { IsEmail, IsNotEmpty, IsString, Length, Matches } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class LoginDto {
-  @IsEmail({}, { message: 'Please provide a valid corporate email address' })
-  @IsNotEmpty({ message: 'Email address is required' })
+  // A username (e.g. "sujalkumar") or an email address
+  @IsString({ message: 'Username or email is required' })
+  @IsNotEmpty({ message: 'Username or email is required' })
+  @MaxLength(254, { message: 'Username or email is too long' })
   email: string;
 
   @IsString()
