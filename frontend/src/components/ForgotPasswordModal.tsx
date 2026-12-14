@@ -164,7 +164,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ isOpen
         {/* Step 1: email */}
         {step === 'EMAIL' && (
           <form id="forgot-email-form" onSubmit={handleRequestOtp}>
-            <FormField label="Company email" required>
+            <FormField label="Company email" required hint="Sign in with a username instead of an email? Ask your admin to reset your password.">
               {id => (
                 <Input
                   id={id}

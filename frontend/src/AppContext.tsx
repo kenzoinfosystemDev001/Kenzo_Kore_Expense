@@ -369,7 +369,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const login = async (email: string, password: string): Promise<{ success: boolean; message?: string }> => {
     const res = await apiRequest('/auth/login', { method: 'POST', body: { email, password }, auth: false });
     if (!res.ok) {
-      return { success: false, message: res.status === 0 ? res.message : res.data?.message || 'Invalid email or password.' };
+      return { success: false, message: res.status === 0 ? res.message : res.data?.message || 'Invalid username, email or password.' };
     }
     if (res.data?.user && res.data?.accessToken) {
       clearSessionState(); // drop anything left from a previous session in this tab
@@ -381,7 +381,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsAuthenticated(true);
       return { success: true };
     }
-    return { success: false, message: 'Invalid email or password credentials.' };
+    return { success: false, message: 'Invalid username, email or password.' };
   };
 
   const logout = () => {
