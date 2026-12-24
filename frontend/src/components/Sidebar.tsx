@@ -8,6 +8,7 @@ import {
   FilePlus2,
   CheckSquare,
   BarChart3,
+  Sparkles,
   Settings,
   ChevronsLeft,
   ChevronsRight,
@@ -46,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, setCollapsed, mobil
             { id: 'dashboard', name: 'Dashboard', icon: LayoutDashboard },
             { id: 'expenses', name: 'My Expenses', icon: Receipt },
             { id: 'new-expense', name: 'New Expense', icon: FilePlus2 },
+            { id: 'assistant', name: 'AI Assistant', icon: Sparkles },
           ],
         },
       ]
@@ -55,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, setCollapsed, mobil
           items: [
             { id: 'dashboard', name: 'Dashboard', icon: LayoutDashboard },
             { id: 'analytics', name: 'Reports & Analytics', icon: BarChart3 },
+            { id: 'assistant', name: 'AI Assistant', icon: Sparkles },
           ],
         },
         {

@@ -8,6 +8,7 @@ import { ExpensesModule } from './modules/expenses/expenses.module';
 import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { ReceiptsModule } from './modules/receipts/receipts.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { AssistantModule } from './modules/assistant/assistant.module';
 import { PrismaModule } from './database/prisma.module';
 
 @Module({
@@ -26,6 +27,7 @@ import { PrismaModule } from './database/prisma.module';
     ApprovalsModule,
     ReceiptsModule,
     AnalyticsModule,
+    AssistantModule,
   ],
   controllers: [AppController],
   providers: [

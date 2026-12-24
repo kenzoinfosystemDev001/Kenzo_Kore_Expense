@@ -15,6 +15,7 @@ const CreateExpenseView = lazy(() => import('./components/CreateExpenseView').th
 const ApprovalQueueView = lazy(() => import('./components/ApprovalQueueView').then(m => ({ default: m.ApprovalQueueView })));
 const AnalyticsView = lazy(() => import('./components/AnalyticsView').then(m => ({ default: m.AnalyticsView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const AssistantView = lazy(() => import('./components/AssistantView').then(m => ({ default: m.AssistantView })));
 
 const ADMIN_ONLY_TABS = ['approvals', 'analytics', 'settings'];
 
@@ -70,6 +71,8 @@ function App() {
         return <ApprovalQueueView />;
       case 'analytics':
         return <AnalyticsView />;
+      case 'assistant':
+        return <AssistantView />;
       case 'settings':
         return <SettingsView />;
       default:
