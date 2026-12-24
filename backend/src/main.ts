@@ -49,8 +49,17 @@ async function bootstrap() {
       }
 
       const cleanOrigin = origin.replace(/\/$/, '');
+
+      // In development any localhost port is fine. Vite moves to 5174, 5175 and so on
+      // when 5173 is busy, and a hard-coded port would silently break the login.
+      // Production is unaffected: this is off unless NODE_ENV is development.
+      const isLocalDev =
+        appConfig.nodeEnv !== 'production' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(cleanOrigin);
+
       // Exact configured origins, plus this project's own Vercel preview deployments
       const isAllowed =
+        isLocalDev ||
         corsOrigins.includes(cleanOrigin) ||
         corsOrigins.includes('*') ||
         /^https:\/\/kenzo-kore-expense(-[a-z0-9-]+)?\.vercel\.app$/.test(cleanOrigin);

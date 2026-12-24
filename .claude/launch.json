@@ -1,0 +1,34 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "backend",
+        "run",
+        "start:dev"
+      ],
+      "env": {
+        "PORT": "3001",
+        "DATABASE_URL": "postgresql://kenzo:kenzo_dev@localhost:5432/kenzo_kore?schema=public"
+      },
+      "port": 3001
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "dev"
+      ],
+      "env": {
+        "VITE_API_URL": "http://localhost:3001/api/v1"
+      },
+      "port": 5173
+    }
+  ]
+}
